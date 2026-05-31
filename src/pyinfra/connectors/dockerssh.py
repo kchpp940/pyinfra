@@ -167,54 +167,56 @@ class DockerSSHConnector(BaseConnector):
         remote_temp_filename=None,
         print_output: bool = False,
         print_input: bool = False,
-        **kwargs,  # ignored (sudo/etc)
+        **kwargs,
     ):
         """
-        Upload a file/IO object to the target Docker container by copying it to a
-        temporary location and then uploading it into the container using ``docker cp``.
+        Upload a file/IO object to the target Docker container by copying it to the
+        remote host via SSH, then into the container.
         """
 
         fd, local_temp_filename = mkstemp()
-        remote_temp_filename = remote_temp_filename or self.host.get_temp_filename(
-            local_temp_filename
+        ssh_temp_filename = remote_temp_filename or self.host.get_temp_filename(
+            remote_filename
         )
-
-        # Load our file or IO object and write it to the temporary file
-        with get_file_io(filename_or_io) as file_io:
-            with open(local_temp_filename, "wb") as temp_f:
-                data = file_io.read()
-
-                if isinstance(data, str):
-                    data = data.encode()
-
-                temp_f.write(data)
-
-        # upload file to remote server
-        ssh_status = self.ssh.put_file(local_temp_filename, remote_temp_filename)
-        if not ssh_status:
-            raise OSError("Failed to copy file over ssh")
+        docker_id = self.host.host_data["docker_container_id"]
 
         try:
-            docker_id = self.host.host_data["docker_container_id"]
-            docker_command = StringCommand(
+            # Load our file or IO object and write it to the temporary file
+            with get_file_io(filename_or_io) as file_io:
+                with open(local_temp_filename, "wb") as temp_f:
+                    data = file_io.read()
+
+                    if isinstance(data, str):
+                        data = data.encode()
+
+                    temp_f.write(data)
+
+            # upload file to remote server
+            ssh_status = self.ssh.put_file(local_temp_filename, ssh_temp_filename)
+            if not ssh_status:
+                raise OSError("Failed to copy file over ssh")
+
+            # Copy from SSH temp to container
+            docker_cp_command = StringCommand(
                 self.docker_cmd,
                 "cp",
-                QuoteString(remote_temp_filename),
+                QuoteString(ssh_temp_filename),
                 QuoteString(f"{docker_id}:{remote_filename}"),
             )
 
             status, output = self.ssh.run_shell_command(
-                docker_command,
+                docker_cp_command,
                 print_output=print_output,
                 print_input=print_input,
             )
         finally:
             os.close(fd)
-            os.remove(local_temp_filename)
+            if os.path.exists(local_temp_filename):
+                os.remove(local_temp_filename)
+            # Clean up SSH temp file
             self.remote_remove(
-                local_temp_filename,
-                print_output=print_output,
-                print_input=print_input,
+                ssh_temp_filename,
+                print_output=False,
             )
 
         if not status:

@@ -7,7 +7,7 @@ from typing_extensions import Unpack, override
 
 from pyinfra import logger
 from pyinfra.api.output import echo
-from pyinfra.api.command import QuoteString, StringCommand
+from pyinfra.api.command import StringCommand
 from pyinfra.api.exceptions import InventoryError
 from pyinfra.api.util import get_file_io
 
@@ -16,7 +16,6 @@ from .util import (
     CommandOutput,
     execute_command_with_sudo_retry,
     make_unix_command_for_host,
-    remove_any_sudo_askpass_file,
     run_local_process,
 )
 
@@ -38,10 +37,6 @@ class LocalConnector(BaseConnector):
     """
 
     handles_execution = True
-
-    @override
-    def disconnect(self) -> None:
-        remove_any_sudo_askpass_file(self.host)
 
     @override
     @staticmethod
@@ -126,31 +121,15 @@ class LocalConnector(BaseConnector):
             bool: Indicating success or failure
         """
 
-        _, temp_filename = mkstemp()
+        # Load our file or IO object and copy it to the remote file
+        with get_file_io(filename_or_io) as file_io:
+            with open(remote_filename, "wb") as remote_f:
+                data = file_io.read()
 
-        try:
-            # Load our file or IO object and write it to the temporary file
-            with get_file_io(filename_or_io) as file_io:
-                with open(temp_filename, "wb") as temp_f:
-                    data = file_io.read()
+                if isinstance(data, str):
+                    data = data.encode()
 
-                    if isinstance(data, str):
-                        data = data.encode()
-
-                    temp_f.write(data)
-
-            # Copy the file using `cp` such that we support sudo/su
-            status, output = self.run_shell_command(
-                StringCommand("cp", temp_filename, QuoteString(remote_filename)),
-                print_output=print_output,
-                print_input=print_input,
-                **arguments,
-            )
-
-            if not status:
-                raise OSError(output.stderr)
-        finally:
-            os.remove(temp_filename)
+                remote_f.write(data)
 
         if print_output:
             echo(
@@ -158,7 +137,7 @@ class LocalConnector(BaseConnector):
                 err=True,
             )
 
-        return status
+        return True
 
     @override
     def get_file(

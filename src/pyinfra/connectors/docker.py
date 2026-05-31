@@ -225,14 +225,14 @@ class DockerConnector(BaseConnector):
         self,
         filename_or_io,
         remote_filename,
-        remote_temp_filename=None,  # ignored
+        remote_temp_filename=None,
         print_output=False,
         print_input=False,
-        **kwargs,  # ignored (sudo/etc)
+        **kwargs,
     ) -> bool:
         """
-        Upload a file/IO object to the target container by copying it to a
-        temporary location and then uploading it into the container using ``docker cp``.
+        Upload a file/IO object to the target container by copying it into the
+        container.
         """
 
         fd, temp_filename = mkstemp()
@@ -262,7 +262,8 @@ class DockerConnector(BaseConnector):
             )
         finally:
             os.close(fd)
-            os.remove(temp_filename)
+            if os.path.exists(temp_filename):
+                os.remove(temp_filename)
 
         if not status:
             raise OSError(output.stderr)
@@ -313,7 +314,8 @@ class DockerConnector(BaseConnector):
                     file_io.write(data)
         finally:
             os.close(fd)
-            os.remove(temp_filename)
+            if os.path.exists(temp_filename):
+                os.remove(temp_filename)
 
         if not status:
             raise OSError(output.stderr)

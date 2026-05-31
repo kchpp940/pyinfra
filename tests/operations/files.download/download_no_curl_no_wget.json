@@ -1,5 +1,7 @@
 {
-    "args": ["http://myfile"],
+    "args": [
+        "http://myfile"
+    ],
     "kwargs": {
         "dest": "/home/myfile",
         "group": "mygroup",
@@ -13,6 +15,9 @@
         "server.Which": {
             "command=curl": null,
             "command=wget": null
+        },
+        "files.Link": {
+            "path=/home/myfile": null
         }
     },
     "commands": [

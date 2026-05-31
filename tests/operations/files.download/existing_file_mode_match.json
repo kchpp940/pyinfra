@@ -1,5 +1,7 @@
 {
-    "args": ["http://myfile"],
+    "args": [
+        "http://myfile"
+    ],
     "kwargs": {
         "dest": "/home/myfile",
         "mode": "777"
@@ -12,6 +14,9 @@
                 "user": "root",
                 "group": "root"
             }
+        },
+        "files.Link": {
+            "path=/home/myfile": null
         }
     },
     "commands": [],

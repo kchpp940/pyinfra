@@ -1,6 +1,11 @@
 {
-    "require_platform": ["Darwin", "Linux"],
-    "args": ["http://myfile"],
+    "require_platform": [
+        "Darwin",
+        "Linux"
+    ],
+    "args": [
+        "http://myfile"
+    ],
     "kwargs": {
         "dest": "path:/home/myfile",
         "group": "mygroup",
@@ -13,6 +18,9 @@
         },
         "server.Which": {
             "command=curl": "yes"
+        },
+        "files.Link": {
+            "path=path:/home/myfile": null
         }
     },
     "commands": [

@@ -3,15 +3,12 @@ from unittest.mock import MagicMock, patch
 
 from pyinfra.api import Config, State
 from pyinfra.connectors.util import (
-    AskpassCacheEntry,
     CommandOutput,
     OutputLine,
     _ensure_askpass_set_for_host,
     make_unix_command,
     make_unix_command_for_host,
     remove_any_sudo_askpass_file,
-    SUDO_ASKPASS_ENV_VAR,
-    SU_ASKPASS_ENV_VAR,
 )
 
 from ..util import make_inventory
@@ -80,38 +77,6 @@ class TestMakeUnixCommandConnectorUtil(TestCase):
         # The askpass path contains shell metacharacters and must be quoted
         # so it cannot inject commands into the SUDO_ASKPASS env assignment.
         assert "SUDO_ASKPASS='/tmp/weird path; id'" in command.get_raw_value()
-
-    def test_sudo_password_masked_in_output(self):
-        command = make_unix_command(
-            "uptime",
-            _sudo=True,
-            _sudo_password="supersecret",
-            _sudo_askpass_path="/tmp/askpass",
-        )
-        raw = command.get_raw_value()
-        masked = str(command)
-        # Raw value must contain the actual password for execution
-        assert f"{SUDO_ASKPASS_ENV_VAR}=supersecret" in raw
-        # Masked output must not contain the password
-        assert "supersecret" not in masked
-        # Masked output must contain the masked value placeholder
-        assert "*MASKED*" in masked
-
-    def test_su_password_masked_in_output(self):
-        command = make_unix_command(
-            "uptime",
-            _su_user="pyinfra",
-            _su_password="supersecret",
-            _su_askpass_path="/tmp/askpass",
-        )
-        raw = command.get_raw_value()
-        masked = str(command)
-        # Raw value must contain the actual password for execution
-        assert f"{SU_ASKPASS_ENV_VAR}=supersecret" in raw
-        # Masked output must not contain the password
-        assert "supersecret" not in masked
-        # Masked output must contain the masked value placeholder
-        assert "*MASKED*" in masked
 
     def test_su_command(self):
         command = make_unix_command("uptime", _su_user="pyinfra")
@@ -240,16 +205,14 @@ class TestMakeUnixCommandConnectorUtil(TestCase):
 
         host = MagicMock()
         host.connector_data = {
-            "sudo_askpass_path": AskpassCacheEntry(
-                temp_dir="/tmp", path="/tmp/weird path; id"
-            ),
+            "sudo_askpass_path__/tmp": "/tmp/weird path; id",
         }
         host.run_shell_command = lambda cmd: commands.append(cmd.get_raw_value())
 
         remove_any_sudo_askpass_file(host)
 
         assert commands == ["rm -f '/tmp/weird path; id'"]
-        assert host.connector_data["sudo_askpass_path"] is None
+        assert host.connector_data["sudo_askpass_path__/tmp"] is None
 
     def test_command_exists_su_config_only(self):
         """
@@ -268,12 +231,8 @@ class TestRemoveAnySudoAskpassFile(TestCase):
         commands = []
         host = MagicMock()
         host.connector_data = {
-            "sudo_askpass_path": AskpassCacheEntry(
-                temp_dir="/tmp", path="/tmp/sudo-askpass"
-            ),
-            "su_askpass_path": AskpassCacheEntry(
-                temp_dir="/tmp", path="/tmp/su-askpass"
-            ),
+            "sudo_askpass_path__/tmp": "/tmp/sudo-askpass",
+            "su_askpass_path__/tmp": "/tmp/su-askpass",
         }
         host.run_shell_command = lambda cmd: commands.append(cmd.get_raw_value())
 
@@ -283,37 +242,41 @@ class TestRemoveAnySudoAskpassFile(TestCase):
             "rm -f /tmp/su-askpass",
             "rm -f /tmp/sudo-askpass",
         ]
-        assert host.connector_data["sudo_askpass_path"] is None
-        assert host.connector_data["su_askpass_path"] is None
+        assert host.connector_data["sudo_askpass_path__/tmp"] is None
+        assert host.connector_data["su_askpass_path__/tmp"] is None
 
-    def test_clears_legacy_string_entries(self):
+    def test_clears_multiple_temp_dir_variants(self):
         commands = []
         host = MagicMock()
         host.connector_data = {
             "sudo_askpass_path__/tmp": "/tmp/sudo-askpass",
+            "sudo_askpass_path__/var/tmp": "/var/tmp/sudo-askpass",
+            "su_askpass_path__/dev/shm": "/dev/shm/su-askpass",
         }
         host.run_shell_command = lambda cmd: commands.append(cmd.get_raw_value())
 
         remove_any_sudo_askpass_file(host)
 
-        assert commands == ["rm -f /tmp/sudo-askpass"]
+        assert sorted(commands) == [
+            "rm -f /dev/shm/su-askpass",
+            "rm -f /tmp/sudo-askpass",
+            "rm -f /var/tmp/sudo-askpass",
+        ]
         assert host.connector_data["sudo_askpass_path__/tmp"] is None
+        assert host.connector_data["sudo_askpass_path__/var/tmp"] is None
+        assert host.connector_data["su_askpass_path__/dev/shm"] is None
 
-    def test_swallows_errors_and_preserves_state_for_retry(self):
+    def test_swallows_errors_and_clears_state(self):
         """
         Regression test for #1645: `host.disconnect()` -> `remove_any_sudo_askpass_file`
         is called after ``server.reboot`` when the SSH session is already dead.
-        The remote ``rm`` must fail gracefully but the stored path is PRESERVED
-        so a reconnect can retry the removal with a working connection.
+        The remote ``rm`` must fail gracefully and the stored path must still
+        be cleared so a reconnect will regenerate a fresh askpass file.
         """
         host = MagicMock()
         host.connector_data = {
-            "sudo_askpass_path": AskpassCacheEntry(
-                temp_dir="/tmp", path="/tmp/sudo-askpass"
-            ),
-            "su_askpass_path": AskpassCacheEntry(
-                temp_dir="/tmp", path="/tmp/su-askpass"
-            ),
+            "sudo_askpass_path__/tmp": "/tmp/sudo-askpass",
+            "su_askpass_path__/tmp": "/tmp/su-askpass",
         }
 
         def failing_run(cmd):
@@ -321,58 +284,17 @@ class TestRemoveAnySudoAskpassFile(TestCase):
 
         host.run_shell_command = failing_run
 
+        # Must not raise, this is a best-effort cleanup.
         remove_any_sudo_askpass_file(host)
 
-        # Paths are preserved for retry on reconnect
-        assert isinstance(host.connector_data["sudo_askpass_path"], AskpassCacheEntry)
-        assert isinstance(host.connector_data["su_askpass_path"], AskpassCacheEntry)
-        assert host.connector_data["sudo_askpass_path"].path == "/tmp/sudo-askpass"
-        assert host.connector_data["su_askpass_path"].path == "/tmp/su-askpass"
-
-    def test_reconnect_retries_failed_removal(self):
-        """
-        Verify the full reboot/reconnect lifecycle:
-        1. Connection breaks during disconnect, rm -f fails, paths preserved
-        2. Reconnect succeeds, rm -f retries and succeeds, paths cleared
-        """
-        commands = []
-        connection_broken = True
-
-        host = MagicMock()
-        host.connector_data = {
-            "sudo_askpass_path": AskpassCacheEntry(
-                temp_dir="/tmp", path="/tmp/sudo-askpass"
-            ),
-        }
-
-        def fake_run(cmd):
-            commands.append(cmd.get_raw_value())
-            if connection_broken:
-                raise Exception("SSH session not active")
-            return (True, CommandOutput([]))
-
-        host.run_shell_command = fake_run
-
-        # First attempt - connection broken, paths preserved
-        remove_any_sudo_askpass_file(host)
-        assert len(commands) == 1
-        assert commands[-1] == "rm -f /tmp/sudo-askpass"
-        assert host.connector_data["sudo_askpass_path"] is not None
-
-        # Simulate reconnect - connection restored
-        connection_broken = False
-
-        # Second attempt - connection working, paths cleared
-        remove_any_sudo_askpass_file(host)
-        assert len(commands) == 2
-        assert commands[-1] == "rm -f /tmp/sudo-askpass"
-        assert host.connector_data["sudo_askpass_path"] is None
+        assert host.connector_data["sudo_askpass_path__/tmp"] is None
+        assert host.connector_data["su_askpass_path__/tmp"] is None
 
     def test_noop_when_no_state(self):
         host = MagicMock()
         host.connector_data = {
-            "sudo_askpass_path": None,
-            "su_askpass_path": None,
+            "sudo_askpass_path__/tmp": None,
+            "su_askpass_path__/tmp": None,
         }
         host.run_shell_command = MagicMock()
 
@@ -404,6 +326,11 @@ class TestEnsureAskpassTempDir(TestCase):
         return host
 
     def _captured_script_run(self, host, temp_dir=None, stdout="/some/askpass/path"):
+        """
+        Call ``_ensure_askpass_set_for_host`` with ``host.run_shell_command``
+        patched so we can assert on the remote script text (whose first
+        argument to the mkstemp template is the temp directory).
+        """
         captured = {}
 
         def fake_run(command, *args, **kwargs):
@@ -434,13 +361,14 @@ class TestEnsureAskpassTempDir(TestCase):
         script = self._captured_script_run(host, temp_dir="/dev/shm/pyinfra")
         assert "${TMPDIR:=/dev/shm/pyinfra}" in script
 
-    def test_cache_stores_temp_dir_and_path(self):
+    def test_distinct_temp_dirs_get_distinct_cache_entries(self):
         host = self._make_host()
-        self._captured_script_run(host, temp_dir="/a", stdout="/a/askpass")
-        entry = host.connector_data["sudo_askpass_path"]
-        assert isinstance(entry, AskpassCacheEntry)
-        assert entry.temp_dir == "/a"
-        assert entry.path == "/a/askpass"
+        first = self._captured_script_run(host, temp_dir="/a", stdout="/a/askpass")
+        assert "${TMPDIR:=/a}" in first
+        second = self._captured_script_run(host, temp_dir="/b", stdout="/b/askpass")
+        assert "${TMPDIR:=/b}" in second
+        assert host.connector_data["sudo_askpass_path__/a"] == "/a/askpass"
+        assert host.connector_data["sudo_askpass_path__/b"] == "/b/askpass"
 
     def test_same_temp_dir_reuses_cache(self):
         host = self._make_host()
@@ -467,44 +395,6 @@ class TestEnsureAskpassTempDir(TestCase):
 
         assert first == second == "/tmp/askpass-XYZ"
         assert calls["count"] == 1
-
-    def test_temp_dir_change_cleans_up_old_and_regenerates(self):
-        host = self._make_host()
-        commands = []
-
-        def fake_run(command, *args, **kwargs):
-            commands.append(str(command))
-            if "mktemp" in str(command) or "pyinfra-sudo-askpass" in str(command):
-                return (True, CommandOutput([OutputLine("stdout", "/new/askpass")]))
-            return (True, CommandOutput([]))
-
-        host.run_shell_command = fake_run  # type: ignore[method-assign]
-
-        first = _ensure_askpass_set_for_host(
-            host,
-            key="sudo_askpass_path",
-            env_var="PYINFRA_SUDO_PASSWORD",
-            temp_dir="/tmp",
-        )
-        assert first == "/new/askpass"
-        entry = host.connector_data["sudo_askpass_path"]
-        assert isinstance(entry, AskpassCacheEntry)
-        assert entry.temp_dir == "/tmp"
-
-        commands.clear()
-
-        second = _ensure_askpass_set_for_host(
-            host,
-            key="sudo_askpass_path",
-            env_var="PYINFRA_SUDO_PASSWORD",
-            temp_dir="/var/tmp",
-        )
-        assert second == "/new/askpass"
-        entry = host.connector_data["sudo_askpass_path"]
-        assert isinstance(entry, AskpassCacheEntry)
-        assert entry.temp_dir == "/var/tmp"
-        assert any("rm -f" in cmd for cmd in commands)
-        assert any("mktemp" in cmd for cmd in commands)
 
     def test_make_unix_command_for_host_threads_temp_dir(self):
         host = self._make_host()

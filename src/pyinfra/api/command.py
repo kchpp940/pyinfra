@@ -125,8 +125,6 @@ class StringCommand(PyinfraCommand):
             else:
                 if isinstance(bit, MaskString):
                     bit = "*MASKED*"
-                elif isinstance(bit, HiddenValue):
-                    bit = bit.masked_value
 
             if not isinstance(bit, str):
                 bit = f"{bit}"

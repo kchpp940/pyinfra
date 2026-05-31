@@ -1,5 +1,7 @@
 {
-    "args": ["http://myfile"],
+    "args": [
+        "http://myfile"
+    ],
     "kwargs": {
         "dest": "/home/myfile"
     },
@@ -7,6 +9,9 @@
         "server.Date": "datetime:2015-01-01T00:00:00",
         "files.File": {
             "path=/home/myfile": {}
+        },
+        "files.Link": {
+            "path=/home/myfile": null
         }
     },
     "commands": [],

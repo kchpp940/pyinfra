@@ -9,7 +9,6 @@ from pyinfra.api.connect import connect_all
 from pyinfra.api.exceptions import ConnectError, PyinfraError
 from pyinfra.context import ctx_state
 from pyinfra.connectors import ssh
-from pyinfra.connectors.util import AskpassCacheEntry
 
 from ..util import make_inventory
 
@@ -621,21 +620,21 @@ class TestSSHConnector(TestCase):
         state = State(inventory, Config())
         host = inventory.get_host("somehost")
         host.connect(state)
-        host.connector_data["sudo_askpass_path"] = AskpassCacheEntry(
-            temp_dir="/tmp", path="/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX"
-        )
+        host.connector_data["sudo_askpass_path__/tmp"] = "/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX"
 
         command = "echo hi"
-        return_values = [1, 0]
+        return_values = [1, 0]  # return 0 on the second call
         fake_stdout.channel.recv_exit_status.side_effect = lambda: return_values.pop(0)
 
         out = host.run_shell_command(command, _sudo=True)
         assert len(out) == 2
         assert out[0] is True
         assert fake_getpass.called
-        last_call = fake_ssh.exec_command.call_args
-        assert "env SUDO_ASKPASS=/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX " in str(last_call)
-        assert "PYINFRA_SUDO_PASSWORD=PASSWORD sudo -H -A -k sh -c 'echo hi'" in str(last_call)
+        fake_ssh.exec_command.assert_called_with(
+            "env SUDO_ASKPASS=/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX "
+            "PYINFRA_SUDO_PASSWORD=PASSWORD sudo -H -A -k sh -c 'echo hi'",
+            get_pty=False,
+        )
 
     @mock.patch("pyinfra.connectors.ssh.SSHClient")
     @mock.patch("pyinfra.connectors.util.getpass")
@@ -660,21 +659,21 @@ class TestSSHConnector(TestCase):
         state = State(inventory, Config())
         host = inventory.get_host("somehost")
         host.connect(state)
-        host.connector_data["sudo_askpass_path"] = AskpassCacheEntry(
-            temp_dir="/tmp", path="/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX"
-        )
+        host.connector_data["sudo_askpass_path__/tmp"] = "/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX"
 
         command = "echo hi"
-        return_values = [1, 0]
+        return_values = [1, 0]  # return 0 on the second call
         fake_stdout.channel.recv_exit_status.side_effect = lambda: return_values.pop(0)
 
         out = host.run_shell_command(command, _sudo=True)
         assert len(out) == 2
         assert out[0] is True
         assert fake_getpass.called
-        last_call = fake_ssh.exec_command.call_args
-        assert "env SUDO_ASKPASS=/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX " in str(last_call)
-        assert "PYINFRA_SUDO_PASSWORD=PASSWORD sudo -H -A -k sh -c 'echo hi'" in str(last_call)
+        fake_ssh.exec_command.assert_called_with(
+            "env SUDO_ASKPASS=/tmp/pyinfra-sudo-askpass-XXXXXXXXXXXX "
+            "PYINFRA_SUDO_PASSWORD=PASSWORD sudo -H -A -k sh -c 'echo hi'",
+            get_pty=False,
+        )
 
     # SSH file put/get tests
     #

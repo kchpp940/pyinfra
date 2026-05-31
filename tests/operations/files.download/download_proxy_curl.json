@@ -1,5 +1,7 @@
 {
-    "args": ["http://myfile"],
+    "args": [
+        "http://myfile"
+    ],
     "kwargs": {
         "dest": "/home/myfile",
         "proxy": "socks5://someproxy"
@@ -11,6 +13,9 @@
         },
         "server.Which": {
             "command=curl": "yes"
+        },
+        "files.Link": {
+            "path=/home/myfile": null
         }
     },
     "commands": [

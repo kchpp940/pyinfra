@@ -1,5 +1,5 @@
 args:
-  - http://myfile
+- http://myfile
 kwargs:
   dest: /home/myfile
   cache_time: 9999999999999
@@ -8,7 +8,9 @@ facts:
   files.File:
     path=/home/myfile:
       mtime: datetime:2015-01-01T00:00:00
+  files.Link:
+    path=/home/myfile: null
   server.Which:
-    command=curl: "yes"
+    command=curl: 'yes'
 commands: []
 noop_description: file /home/myfile has already been downloaded

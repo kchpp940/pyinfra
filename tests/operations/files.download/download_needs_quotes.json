@@ -1,5 +1,7 @@
 {
-    "args": ["http://myfile"],
+    "args": [
+        "http://myfile"
+    ],
     "kwargs": {
         "dest": "/home/my file - with $specialChars",
         "group": "mygroup",
@@ -12,6 +14,9 @@
         },
         "server.Which": {
             "command=curl": "yes"
+        },
+        "files.Link": {
+            "path=/home/my file - with $specialChars": null
         }
     },
     "commands": [

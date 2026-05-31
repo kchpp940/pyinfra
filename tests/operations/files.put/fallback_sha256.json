@@ -25,8 +25,8 @@
             "path=/home/somefile.txt": "nowt"
         },
         "files.FileContents": {
-            "path=/home/somefile.txt": null 
-        },
+            "path=/home/somefile.txt": null
+        }
     },
     "commands": [
         ["upload", "/somefile.txt", "/home/somefile.txt"]

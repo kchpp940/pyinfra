@@ -110,12 +110,15 @@ class ChrootConnector(BaseConnector):
         self,
         filename_or_io,
         remote_filename,
-        remote_temp_filename=None,  # ignored
+        remote_temp_filename=None,
         print_output: bool = False,
         print_input: bool = False,
-        **kwargs,  # ignored (sudo/etc)
+        **kwargs,
     ):
         _, temp_filename = mkstemp()
+        os.close(_)
+        chroot_directory = self.host.connector_data["chroot_directory"]
+        full_path = f"{chroot_directory}/{remote_filename}"
 
         try:
             # Load our file or IO object and write it to the temporary file
@@ -128,20 +131,21 @@ class ChrootConnector(BaseConnector):
 
                     temp_f.write(data)
 
-            chroot_directory = self.host.connector_data["chroot_directory"]
-            chroot_command = StringCommand(
+            # Copy into chroot
+            chroot_cp_command = StringCommand(
                 "cp",
                 QuoteString(temp_filename),
-                QuoteString(f"{chroot_directory}/{remote_filename}"),
+                QuoteString(full_path),
             )
 
             status, output = self.local.run_shell_command(
-                chroot_command,
+                chroot_cp_command,
                 print_output=print_output,
                 print_input=print_input,
             )
         finally:
-            os.remove(temp_filename)
+            if os.path.exists(temp_filename):
+                os.remove(temp_filename)
 
         if not status:
             raise OSError(output.stderr)
@@ -165,6 +169,7 @@ class ChrootConnector(BaseConnector):
         **kwargs,  # ignored (sudo/etc)
     ):
         _, temp_filename = mkstemp()
+        os.close(_)
 
         try:
             chroot_directory = self.host.connector_data["chroot_directory"]
@@ -193,7 +198,8 @@ class ChrootConnector(BaseConnector):
 
                     file_io.write(data_bytes)
         finally:
-            os.remove(temp_filename)
+            if os.path.exists(temp_filename):
+                os.remove(temp_filename)
 
         if not status:
             raise OSError(output.stderr)

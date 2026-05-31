@@ -7,7 +7,9 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import shutil
 import sys
+import tempfile
 import traceback
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
@@ -20,8 +22,8 @@ from jinja2 import TemplateRuntimeError, TemplateSyntaxError, UndefinedError
 from pyinfra import host, logger, state
 from pyinfra.api.output import format_text
 from pyinfra.api import (
-    FileDownloadCommand,
     FileUploadCommand,
+    FunctionCommand,
     OperationError,
     OperationTypeError,
     OperationValueError,
@@ -138,6 +140,13 @@ def download(
             f"Destination {dest} already exists and is not a file",
         )
 
+    # Check if destination is a symbolic link
+    dest_link = host.get_fact(Link, path=dest)
+    if dest_link:
+        raise OperationError(
+            f"Destination {dest} is a symbolic link, refusing to overwrite",
+        )
+
     # Do we download the file? Force by default
     download = force
 
@@ -223,67 +232,31 @@ def download(
             QuoteString(temp_file),
         )
         wget_command = make_formatted_string_command(
-            "wget {0} {1} -O {2} || ( rm -f {2} ; exit 1 )",
+            "wget {0} {1} -O {2}",
             StringCommand(*wget_args),
             QuoteString(src),
             QuoteString(temp_file),
         )
 
         if host.get_fact(Which, command="curl"):
-            yield curl_command
+            yield file_utils.wrap_command_with_temp_cleanup(curl_command, temp_file)
         elif host.get_fact(Which, command="wget"):
-            yield wget_command
+            yield file_utils.wrap_command_with_temp_cleanup(wget_command, temp_file)
         else:
-            yield f"( {curl_command} ) || ( {wget_command} )"
+            combined_download = StringCommand(f"( {curl_command} ) || ( {wget_command} )")
+            yield file_utils.wrap_command_with_temp_cleanup(combined_download, temp_file)
 
-        yield StringCommand("mv", QuoteString(temp_file), QuoteString(dest))
-
-        if user or group:
-            yield file_utils.chown(dest, user, group)
-
-        if mode:
-            yield file_utils.chmod(dest, mode)
-
-        if sha1sum:
-            yield make_formatted_string_command(
-                (
-                    "(( sha1sum {0} 2> /dev/null || shasum {0} || sha1 {0} ) | grep {1} ) "
-                    "|| ( echo {2} && exit 1 )"
-                ),
-                QuoteString(dest),
-                sha1sum,
-                QuoteString("SHA1 did not match!"),
-            )
-
-        if sha256sum:
-            yield make_formatted_string_command(
-                (
-                    "(( sha256sum {0} 2> /dev/null || shasum -a 256 {0} || sha256 {0} ) "
-                    "| grep {1} ) || ( echo {2} && exit 1 )"
-                ),
-                QuoteString(dest),
-                sha256sum,
-                QuoteString("SHA256 did not match!"),
-            )
-
-        if sha384sum:
-            yield make_formatted_string_command(
-                (
-                    "(( sha384sum {0} 2> /dev/null || shasum -a 384 {0} ) "
-                    "| grep {1} ) || ( echo {2} && exit 1 )"
-                ),
-                QuoteString(dest),
-                sha384sum,
-                QuoteString("SHA384 did not match!"),
-            )
-
-        if md5sum:
-            yield make_formatted_string_command(
-                ("(( md5sum {0} 2> /dev/null || md5 {0} ) | grep {1} ) || ( echo {2} && exit 1 )"),
-                QuoteString(dest),
-                md5sum,
-                QuoteString("MD5 did not match!"),
-            )
+        yield from file_utils.build_temp_file_write_commands(
+            temp_file,
+            dest,
+            user=user,
+            group=group,
+            mode=mode,
+            sha1sum=sha1sum,
+            sha256sum=sha256sum,
+            sha384sum=sha384sum,
+            md5sum=md5sum,
+        )
     else:
         # No re-download needed, but still reconcile ownership + mode against the
         # existing file so a changed mode/user/group argument takes effect
@@ -922,27 +895,65 @@ def get(
     if host.current_op_global_arguments:
         temp_dir = host.current_op_global_arguments.get("_temp_dir")
 
+    # Generate a local temp filename for atomic replacement
+    # Create temp file in the same directory as dest for atomic replace (same filesystem)
+    dest_dir = os.path.dirname(dest)
+    if dest_dir and not os.path.exists(dest_dir):
+        if create_local_dir:
+            os.makedirs(dest_dir)
+        else:
+            # If directory doesn't exist and we're not creating it, use system temp dir
+            dest_dir = None
+
+    local_temp_fd, local_temp_filename = tempfile.mkstemp(
+        prefix=f"pyinfra_get_{os.path.basename(dest)}_",
+        dir=dest_dir if dest_dir else None,
+    )
+    os.close(local_temp_fd)
+    os.remove(local_temp_filename)  # mkstemp creates the file, we just want the name
+
+    def _do_atomic_download():
+        # Download + atomic move combined in one FunctionCommand
+        # so that download failure also triggers cleanup of local temp file
+        def _download_and_replace(state, host, local_temp_filename, dest, src, remote_temp_filename):
+            try:
+                result = host.get_file(
+                    src,
+                    local_temp_filename,
+                    remote_temp_filename=remote_temp_filename,
+                    print_output=state.print_output,
+                    print_input=state.print_input,
+                )
+                if result:
+                    shutil.move(local_temp_filename, dest)
+                return result
+            except Exception:
+                if os.path.exists(local_temp_filename):
+                    os.remove(local_temp_filename)
+                raise
+            finally:
+                if os.path.exists(local_temp_filename):
+                    os.remove(local_temp_filename)
+
+        yield FunctionCommand(
+            _download_and_replace,
+            (local_temp_filename, dest, src, host.get_temp_filename(src, temp_directory=temp_dir)),
+            {},
+        )
+
     # No remote file, so assume exists and download it "blind"
     if not remote_file or force:
-        yield FileDownloadCommand(
-            src, dest, remote_temp_filename=host.get_temp_filename(dest, temp_directory=temp_dir)
-        )
+        yield from _do_atomic_download()
 
     # No local file, so always download
     elif not os.path.exists(dest):
-        yield FileDownloadCommand(
-            src, dest, remote_temp_filename=host.get_temp_filename(dest, temp_directory=temp_dir)
-        )
+        yield from _do_atomic_download()
 
     # Remote file exists - check if it matches our local
     else:
         # Check hash sum, download if needed
         if not _file_equal(dest, src):
-            yield FileDownloadCommand(
-                src,
-                dest,
-                remote_temp_filename=host.get_temp_filename(dest, temp_directory=temp_dir),
-            )
+            yield from _do_atomic_download()
         else:
             host.noop(f"file {dest} has already been downloaded")
 
@@ -1128,6 +1139,12 @@ def put(
         dest = unix_path_join(dest, os.path.basename(src))
         remote_file = host.get_fact(File, path=dest)
 
+    dest_link = host.get_fact(Link, path=dest)
+    if dest_link:
+        raise OperationError(
+            f"Destination {dest} is a symbolic link, refusing to overwrite",
+        )
+
     if create_remote_dir:
         yield from _create_remote_dir(dest, user, group)
 
@@ -1135,6 +1152,41 @@ def put(
     temp_dir = None
     if host.current_op_global_arguments:
         temp_dir = host.current_op_global_arguments.get("_temp_dir")
+
+    # Generate temp filename for atomic replacement
+    temp_file = host.get_temp_filename(dest, temp_directory=temp_dir)
+
+    def _do_atomic_upload():
+        # Upload to temp file first
+        yield FileUploadCommand(
+            local_file,
+            temp_file,
+        )
+
+        # Set permissions on temp file, then atomic move
+        yield from file_utils.build_temp_file_write_commands(
+            temp_file,
+            dest,
+            user=user,
+            group=group,
+            mode=mode,
+        )
+
+        # Set atime/mtime on the final destination (after atomic move)
+        # do mtime before atime to ensure atime setting isn't undone by mtime setting
+        if mtime:
+            yield file_utils.touch(
+                dest,
+                MetadataTimeField.MTIME,
+                _canonicalize_timespec(MetadataTimeField.MTIME, src, mtime),
+            )
+
+        if atime:
+            yield file_utils.touch(
+                dest,
+                MetadataTimeField.ATIME,
+                _canonicalize_timespec(MetadataTimeField.ATIME, src, atime),
+            )
 
     # No remote file, always upload and user/group/mode if supplied
     if not remote_file or force:
@@ -1151,32 +1203,7 @@ def put(
                 logger.info("Binary file uploaded")
             logger.info("")
 
-        yield FileUploadCommand(
-            local_file,
-            dest,
-            remote_temp_filename=host.get_temp_filename(dest, temp_directory=temp_dir),
-        )
-
-        if user or group:
-            yield file_utils.chown(dest, user, group)
-
-        if mode:
-            yield file_utils.chmod(dest, mode)
-
-        # do mtime before atime to ensure atime setting isn't undone by mtime setting
-        if mtime:
-            yield file_utils.touch(
-                dest,
-                MetadataTimeField.MTIME,
-                _canonicalize_timespec(MetadataTimeField.MTIME, src, mtime),
-            )
-
-        if atime:
-            yield file_utils.touch(
-                dest,
-                MetadataTimeField.ATIME,
-                _canonicalize_timespec(MetadataTimeField.ATIME, src, atime),
-            )
+        yield from _do_atomic_upload()
 
     # File exists, check sum and check user/group/mode/atime/mtime if supplied
     else:
@@ -1198,31 +1225,7 @@ def put(
                     logger.info("  %s", line)
                 logger.info("")
 
-            yield FileUploadCommand(
-                local_file,
-                dest,
-                remote_temp_filename=host.get_temp_filename(dest, temp_directory=temp_dir),
-            )
-
-            if user or group:
-                yield file_utils.chown(dest, user, group)
-
-            if mode:
-                yield file_utils.chmod(dest, mode)
-
-            if mtime:
-                yield file_utils.touch(
-                    dest,
-                    MetadataTimeField.MTIME,
-                    _canonicalize_timespec(MetadataTimeField.MTIME, src, mtime),
-                )
-
-            if atime:
-                yield file_utils.touch(
-                    dest,
-                    MetadataTimeField.ATIME,
-                    _canonicalize_timespec(MetadataTimeField.ATIME, src, atime),
-                )
+            yield from _do_atomic_upload()
 
         else:
             changed = False
