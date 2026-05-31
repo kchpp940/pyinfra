@@ -35,7 +35,7 @@ from .prints import (
     print_state_operations_json,
     print_support_info,
 )
-from .util import exec_file, load_deploy_file, load_func, parse_cli_arg
+from .util import exec_file, load_deploy_file, load_func, parse_cli_arg, parse_cli_kwarg
 from .virtualenv import init_virtualenv
 
 
@@ -719,10 +719,15 @@ def _set_override_data(
     override_data = {}
 
     for arg in data:
-        key, value = arg.split("=", 1)
-        override_data[key] = value
-
-    override_data = {key: parse_cli_arg(value) for key, value in override_data.items()}
+        kv = parse_cli_kwarg(arg)
+        if kv is None:
+            raise CliError(
+                f"Invalid data argument: `{arg}`. Data arguments must be in the format `key=value` "
+                "where `key` starts with a letter or underscore and contains only letters, "
+                "numbers, underscores, or hyphens.",
+            )
+        key, value = kv
+        override_data[key] = parse_cli_arg(value)
 
     for key, value in (
         ("ssh_user", ssh_user),

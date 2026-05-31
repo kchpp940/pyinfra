@@ -5,7 +5,7 @@ import json
 from pyinfra.api.facts import FactBase
 
 from .exceptions import CliError
-from .util import parse_cli_arg, try_import_module_attribute
+from .util import parse_cli_arg, parse_cli_kwarg, try_import_module_attribute
 
 
 def get_func_and_args(commands):
@@ -13,24 +13,24 @@ def get_func_and_args(commands):
 
     op = try_import_module_attribute(operation_name, prefix="pyinfra.operations")
 
-    # Parse the arguments
     operation_args = commands[1:]
 
     if len(operation_args) == 1:
-        # Check if we're JSON (in which case we expect a list of two items:
-        # a list of args and a dict of kwargs).
         try:
-            args, kwargs = json.loads(operation_args[0])
-            return op, (args or (), kwargs or {})
+            json_args, json_kwargs = json.loads(operation_args[0])
+            return op, (json_args or (), json_kwargs or {})
         except ValueError:
             pass
 
-    args = [parse_cli_arg(arg) for arg in operation_args if "=" not in arg]
+    args: list = []
+    kwargs: dict = {}
 
-    kwargs = {
-        key: parse_cli_arg(value)
-        for key, value in [arg.split("=", 1) for arg in operation_args if "=" in arg]
-    }
+    for arg in operation_args:
+        kv = parse_cli_kwarg(arg, strict=True)
+        if kv is not None:
+            kwargs[kv[0]] = parse_cli_arg(kv[1])
+        else:
+            args.append(arg)
 
     return op, (args, kwargs)
 
@@ -41,12 +41,12 @@ def get_facts_and_args(commands):
     current_fact = None
 
     for command in commands:
-        if "=" in command:
+        kv = parse_cli_kwarg(command, strict=True)
+        if kv is not None:
             if not current_fact:
                 raise CliError(f"Invalid fact commands: `{commands}`")
 
-            key, value = command.split("=", 1)
-            current_fact[2][key] = parse_cli_arg(value)
+            current_fact[2][kv[0]] = parse_cli_arg(kv[1])
             continue
 
         if current_fact:

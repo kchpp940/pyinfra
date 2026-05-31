@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from importlib import import_module
 from importlib.util import find_spec
@@ -130,25 +131,36 @@ def json_encode(obj):
     raise TypeError(f"Cannot serialize: {type(obj)} ({obj})")
 
 
+_CLI_KWARG_RE = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_-]*)=(.*)$", re.DOTALL)
+
+
+def parse_cli_kwarg(arg: str, *, strict: bool = False) -> tuple[str, str] | None:
+    m = _CLI_KWARG_RE.match(arg)
+    if m is not None:
+        key, value = m.group(1), m.group(2)
+        if strict and not key.isidentifier():
+            raise CliError(
+                f"Invalid kwarg key: `{key}`. Operation and fact parameter keys must be "
+                "valid Python identifiers (letters, digits, underscores; no hyphens). "
+                "Use underscores instead of hyphens.",
+            )
+        return key, value
+    return None
+
+
 def parse_cli_arg(arg):
     if isinstance(arg, list):
         return [parse_cli_arg(a) for a in arg]
 
-    if arg.lower() == "false":
-        return False
+    if not isinstance(arg, str):
+        return arg
 
-    if arg.lower() == "true":
-        return True
-
-    try:
-        return int(arg)
-    except (TypeError, ValueError):
-        pass
-
-    try:
-        return json.loads(arg)
-    except ValueError:
-        pass
+    stripped = arg.lstrip()
+    if stripped and stripped[0] in "{[":
+        try:
+            return json.loads(arg)
+        except ValueError:
+            pass
 
     return arg
 
