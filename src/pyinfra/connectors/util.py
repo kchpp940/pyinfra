@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from getpass import getpass
 from queue import Queue
+from shutil import which
 from gevent.subprocess import PIPE, Popen
 from typing import TYPE_CHECKING
 from collections.abc import Callable, Iterable
@@ -12,7 +13,7 @@ import gevent
 from pyinfra import logger
 from pyinfra.api.output import echo, format_text
 from pyinfra.api import HiddenValue, QuoteString, StringCommand
-from pyinfra.api.exceptions import PyinfraError
+from pyinfra.api.exceptions import ConnectError, PyinfraError
 from pyinfra.api.util import memoize
 
 if TYPE_CHECKING:
@@ -541,3 +542,183 @@ def make_win_command(command):
     command = StringCommand(QuoteString(str(command))).get_raw_value()
 
     return command
+
+
+# Dependency checking
+#
+
+
+class DependencyCheck:
+    """
+    A single dependency check item, declared as data on a connector class.
+
+    Each connector class defines a list of ``DependencyCheck`` instances in its
+    ``dependency_checks`` class attribute.  The base connector engine iterates
+    over them at connect time, executes the check, and accumulates results into
+    a ``DependencyReport``.
+    """
+
+    def __init__(
+        self,
+        kind: str,
+        name: str,
+        description: str,
+        phase: str = "pre_connect",
+    ) -> None:
+        self.kind = kind
+        self.name = name
+        self.description = description
+        self.phase = phase
+
+    def check(self, host: Host) -> str | None:
+        handler = _CHECK_DISPATCH.get(self.kind)
+        if handler is None:
+            return f"Unknown check kind: {self.kind}"
+        return handler(self, host)
+
+    def __repr__(self) -> str:  # type: ignore[explicit-override]
+        return f"DependencyCheck({self.kind!r}, {self.name!r}, phase={self.phase!r})"
+
+
+class DependencyReport:
+    """
+    Accumulates results from running ``DependencyCheck`` items for a single
+    host+connector pair.  On failure, produces a single ``ConnectError`` that
+    lists every missing dependency, rather than failing on the first one.
+    """
+
+    def __init__(self, host: Host) -> None:
+        self.host = host
+        self.failures: list[tuple[DependencyCheck, str]] = []
+
+    def add_failure(self, check: DependencyCheck, reason: str) -> None:
+        self.failures.append((check, reason))
+
+    @property
+    def ok(self) -> bool:
+        return len(self.failures) == 0
+
+    def raise_if_failed(self) -> None:
+        if self.ok:
+            return
+
+        lines = [f"Connector dependency checks failed for {self.host}:"]
+        for check, reason in self.failures:
+            lines.append(f"  - [{check.kind}] {check.description}: {reason}")
+
+        raise ConnectError("\n".join(lines))
+
+
+def _check_local_command(check: DependencyCheck, host: Host) -> str | None:
+    if not which(check.name):
+        return f"command `{check.name}` not found on the local system"
+    return None
+
+
+def _check_local_directory(check: DependencyCheck, host: Host) -> str | None:
+    import os
+
+    path = host.data.get(check.name) if check.name != "temp_dir" else None
+    if path is None:
+        path = host.get_temp_dir_config()
+
+    if not os.path.isdir(path):
+        return f"directory `{path}` does not exist locally"
+
+    if not os.access(path, os.W_OK):
+        return f"directory `{path}` is not writable locally"
+
+    try:
+        import tempfile
+
+        fd, tmp = tempfile.mkstemp(dir=path)
+        os.close(fd)
+        os.remove(tmp)
+    except OSError as exc:
+        return f"cannot create files in directory `{path}`: {exc}"
+
+    return None
+
+
+def _check_remote_command(check: DependencyCheck, host: Host) -> str | None:
+    try:
+        status, _output = host.run_shell_command(
+            StringCommand("command", "-v", QuoteString(check.name)),
+            print_output=False,
+        )
+        if not status:
+            return f"command `{check.name}` not found on remote host {host}"
+    except Exception as exc:
+        return f"cannot verify command `{check.name}` on remote host {host}: {exc}"
+    return None
+
+
+def _check_remote_directory(check: DependencyCheck, host: Host) -> str | None:
+    path = host.data.get(check.name) if check.name != "temp_dir" else None
+    if path is None:
+        path = host.get_temp_dir_config()
+
+    try:
+        status, _output = host.run_shell_command(
+            StringCommand("test", "-d", QuoteString(path)),
+            print_output=False,
+        )
+        if not status:
+            return f"directory `{path}` does not exist on remote host {host}"
+
+        status, _output = host.run_shell_command(
+            StringCommand("test", "-w", QuoteString(path)),
+            print_output=False,
+        )
+        if not status:
+            return f"directory `{path}` is not writable on remote host {host}"
+
+        test_file = f"{path}/pyinfra-depcheck-{id(host)}"
+        status, _output = host.run_shell_command(
+            StringCommand(
+                "touch",
+                QuoteString(test_file),
+                "&&",
+                "rm",
+                "-f",
+                QuoteString(test_file),
+            ),
+            print_output=False,
+        )
+        if not status:
+            return f"cannot create files in directory `{path}` on remote host {host}"
+    except Exception as exc:
+        return f"cannot verify directory `{path}` on remote host {host}: {exc}"
+    finally:
+        try:
+            host.run_shell_command(
+                StringCommand("rm", "-f", QuoteString(f"{path}/pyinfra-depcheck-{id(host)}")),
+                print_output=False,
+            )
+        except Exception:
+            pass
+
+    return None
+
+
+_CHECK_DISPATCH: dict[str, Callable[[DependencyCheck, Host], str | None]] = {
+    "local_command": _check_local_command,
+    "local_directory": _check_local_directory,
+    "remote_command": _check_remote_command,
+    "remote_directory": _check_remote_directory,
+}
+
+
+def run_dependency_checks(
+    checks: list[DependencyCheck],
+    host: Host,
+    phase: str,
+) -> DependencyReport:
+    report = DependencyReport(host)
+    for check in checks:
+        if check.phase != phase:
+            continue
+        reason = check.check(host)
+        if reason is not None:
+            report.add_failure(check, reason)
+    return report

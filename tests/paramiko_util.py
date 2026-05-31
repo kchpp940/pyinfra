@@ -1,5 +1,6 @@
 from inspect import isclass
 from unittest import TestCase
+from unittest.mock import patch
 
 from paramiko import RSAKey, SFTPClient, SSHClient
 from paramiko.agent import AgentRequestHandler
@@ -19,6 +20,8 @@ class PatchSSHTestCase(TestCase):
         ssh.SFTPClient = FakeSFTPClient
         ssh.RSAKey = FakeRSAKey
         ssh.AgentRequestHandler = FakeAgentRequestHandler
+        cls._dep_check_patch = patch("pyinfra.connectors.base.BaseConnector.run_dependency_checks")
+        cls._dep_check_patch.start()
 
     @classmethod
     def tearDownClass(cls):
@@ -26,6 +29,7 @@ class PatchSSHTestCase(TestCase):
         ssh.SFTPClient = SFTPClient
         ssh.RSAKey = RSAKey
         ssh.AgentRequestHandler = AgentRequestHandler
+        cls._dep_check_patch.stop()
 
 
 class FakeAgentRequestHandler:

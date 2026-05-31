@@ -24,6 +24,7 @@ from .ssh_util import get_private_key, raise_connect_error
 from .sshuserclient import SSHClient
 from .util import (
     CommandOutput,
+    DependencyCheck,
     execute_command_with_sudo_retry,
     make_unix_command_for_host,
     read_output_buffers,
@@ -117,6 +118,16 @@ class FileTransferClient(Protocol):
         ...
 
 
+_SSH_PRE_CONNECT_CHECKS: list[DependencyCheck] = []
+
+_SSH_POST_CONNECT_CHECKS: list[DependencyCheck] = [
+    DependencyCheck("remote_command", "sh", "Shell interpreter", phase="post_connect"),
+    DependencyCheck("remote_command", "cp", "File copy utility", phase="post_connect"),
+    DependencyCheck("remote_command", "chmod", "File permission utility", phase="post_connect"),
+    DependencyCheck("remote_directory", "temp_dir", "Temporary directory", phase="post_connect"),
+]
+
+
 class SSHConnector(BaseConnector):
     """
     Connect to hosts over SSH. This is the default connector and all targets default
@@ -159,6 +170,8 @@ class SSHConnector(BaseConnector):
     """
 
     handles_execution = True
+
+    dependency_checks = _SSH_PRE_CONNECT_CHECKS
 
     data_cls = ConnectorData
     data_meta = connector_data_meta
@@ -216,12 +229,18 @@ class SSHConnector(BaseConnector):
 
     @override
     def connect(self) -> None:
+        super().connect()
+
+        if not which("rsync"):
+            logger.debug("rsync not found locally, rsync operations will not be available")
+
         retries = self.data["ssh_connect_retries"]
 
         try:
             while True:
                 try:
-                    return self._connect()
+                    self._connect()
+                    break
                 except (OSError, SSHException, gaierror, EOFError):
                     if retries == 0:
                         raise
@@ -237,6 +256,22 @@ class SSHConnector(BaseConnector):
             raise_connect_error(self.host, "Could not connect", e)
         except EOFError as e:
             raise_connect_error(self.host, "EOF error", e)
+
+        post_connect_checks = list(_SSH_POST_CONNECT_CHECKS)
+        file_transfer_protocol = self.data["ssh_file_transfer_protocol"]
+        if file_transfer_protocol == "sftp":
+            post_connect_checks.append(
+                DependencyCheck(
+                    "remote_command", "sftp-server", "SFTP server subsystem", phase="post_connect"
+                ),
+            )
+        elif file_transfer_protocol == "scp":
+            post_connect_checks.append(
+                DependencyCheck("remote_command", "scp", "SCP utility", phase="post_connect"),
+            )
+
+        self.dependency_checks = post_connect_checks
+        self.run_dependency_checks("post_connect")
 
     def _connect(self) -> None:
         """

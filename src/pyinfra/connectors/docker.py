@@ -17,7 +17,12 @@ from pyinfra.progress import progress_spinner
 
 from .base import BaseConnector, DataMeta
 from .local import LocalConnector
-from .util import CommandOutput, extract_control_arguments, make_unix_command_for_host
+from .util import (
+    CommandOutput,
+    DependencyCheck,
+    extract_control_arguments,
+    make_unix_command_for_host,
+)
 
 if TYPE_CHECKING:
     from pyinfra.api.arguments import ConnectorArguments
@@ -79,6 +84,8 @@ class DockerConnector(BaseConnector):
     docker_cmd = "docker"
 
     handles_execution = True
+
+    dependency_checks: list[DependencyCheck] = []
 
     data_cls = ConnectorData
     data_meta = connector_data_meta
@@ -148,6 +155,15 @@ class DockerConnector(BaseConnector):
 
     @override
     def connect(self) -> None:
+        self.dependency_checks = [
+            DependencyCheck(
+                "local_command", self.docker_cmd, f"{self.docker_cmd} container runtime"
+            ),
+            DependencyCheck("local_command", "sh", "Shell interpreter"),
+            DependencyCheck("local_command", "cp", "File copy utility"),
+            DependencyCheck("local_directory", "temp_dir", "Temporary directory"),
+        ]
+        super().connect()
         self.local.connect()
 
         docker_identifier = self.data["docker_identifier"]

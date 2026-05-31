@@ -153,18 +153,6 @@ def parse_cli_arg(arg):
     return arg
 
 
-def parse_cli_kwarg(arg):
-    if "=" not in arg:
-        return None
-    key, value = arg.split("=", 1)
-    if not key or not key[0].isalpha() and key[0] != "_":
-        return None
-    for char in key:
-        if not char.isalnum() and char not in ("_", "-"):
-            return None
-    return key, value
-
-
 def try_import_module_attribute(path, prefix=None, raise_for_none=True):
     if ":" in path:
         # Allow a.module.name:function syntax

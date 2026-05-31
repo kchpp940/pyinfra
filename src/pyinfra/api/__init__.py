@@ -7,14 +7,8 @@ from .command import (  # noqa: F401
     StringCommand,
     MaskString,
 )
-from .hiddenvalue import HiddenValue  # noqa: F401 # pragma: no cover
-from .config import (  # noqa: F401 # pragma: no cover
-    Config,
-    ConfigResolver,
-    ConfigSource,
-    ConfigSourceInfo,
-    SourceRegistry,
-)
+from .hiddenvalue import HiddenValue
+from .config import Config  # noqa: F401 # pragma: no cover
 from .deploy import deploy  # noqa: F401 # pragma: no cover
 from .exceptions import (  # noqa: F401
     DeployError,  # noqa: F401 # pragma: no cover

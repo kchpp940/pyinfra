@@ -14,7 +14,11 @@ from pyinfra.progress import progress_spinner
 
 from .base import BaseConnector
 from .local import LocalConnector
-from .util import extract_control_arguments, make_unix_command_for_host
+from .util import (
+    DependencyCheck,
+    extract_control_arguments,
+    make_unix_command_for_host,
+)
 
 if TYPE_CHECKING:
     from pyinfra.api.arguments import ConnectorArguments
@@ -33,6 +37,8 @@ class ChrootConnector(BaseConnector):
     """
 
     handles_execution = True
+
+    dependency_checks: list[DependencyCheck] = []
 
     local: LocalConnector
 
@@ -58,9 +64,16 @@ class ChrootConnector(BaseConnector):
 
     @override
     def connect(self) -> None:
-        self.local.connect()
-
         chroot_directory = self.host.data.chroot_directory
+        self.dependency_checks = [
+            DependencyCheck("local_command", "chroot", "chroot system utility"),
+            DependencyCheck("local_command", "sh", "Shell interpreter"),
+            DependencyCheck("local_command", "cp", "File copy utility"),
+            DependencyCheck("local_directory", "chroot_directory", "Chroot target directory"),
+            DependencyCheck("local_directory", "temp_dir", "Temporary directory"),
+        ]
+        super().connect()
+        self.local.connect()
 
         try:
             with progress_spinner({"chroot run"}):

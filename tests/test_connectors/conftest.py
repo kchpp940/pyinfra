@@ -3,8 +3,15 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _skip_dependency_checks():
+    with patch("pyinfra.connectors.base.BaseConnector.run_dependency_checks"):
+        yield
 
 
 @pytest.fixture(scope="session")

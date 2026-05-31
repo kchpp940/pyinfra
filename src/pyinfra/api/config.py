@@ -3,8 +3,7 @@ try:
 except ImportError:
     import importlib.metadata as importlib_metadata  # type: ignore[no-redef]
 
-from enum import Enum
-from os import environ, path
+from os import path
 from collections.abc import Iterable, Sequence
 
 from packaging.markers import Marker
@@ -16,124 +15,6 @@ from typing_extensions import override
 from pyinfra import __version__, state
 
 from .exceptions import PyinfraError
-
-
-class ConfigSource(str, Enum):
-    FRAMEWORK_DEFAULT = "framework_default"
-    DEPLOY_CODE = "deploy_code"
-    CONFIG_FILE = "config_file"
-    ENV_VAR = "env_var"
-    CLI_ARG = "cli_arg"
-
-    @override
-    def __str__(self) -> str:
-        return _SOURCE_DISPLAY[self]
-
-
-_SOURCE_PRIORITY: dict[ConfigSource, int] = {
-    ConfigSource.FRAMEWORK_DEFAULT: 0,
-    ConfigSource.DEPLOY_CODE: 1,
-    ConfigSource.CONFIG_FILE: 2,
-    ConfigSource.ENV_VAR: 3,
-    ConfigSource.CLI_ARG: 4,
-}
-
-_SOURCE_DISPLAY: dict[ConfigSource, str] = {
-    ConfigSource.FRAMEWORK_DEFAULT: "framework default",
-    ConfigSource.DEPLOY_CODE: "deploy file",
-    ConfigSource.CONFIG_FILE: "config file",
-    ConfigSource.ENV_VAR: "environment variable",
-    ConfigSource.CLI_ARG: "command line",
-}
-
-
-class _SourceEntry:
-    __slots__ = ("value", "source", "detail")
-
-    def __init__(self, value: object, source: ConfigSource, detail: str = ""):
-        self.value = value
-        self.source = source
-        self.detail = detail
-
-    def copy(self) -> "_SourceEntry":
-        return _SourceEntry(self.value, self.source, self.detail)
-
-    @override
-    def __repr__(self) -> str:
-        display = _SOURCE_DISPLAY.get(self.source, str(self.source))
-        if self.detail:
-            return f"{display} ({self.detail})"
-        return display
-
-
-class SourceRegistry:
-    def __init__(self) -> None:
-        self._entries: dict[str, list[_SourceEntry]] = {}
-        self._active_source: ConfigSource = ConfigSource.FRAMEWORK_DEFAULT
-        self._active_detail: str = ""
-
-    def record(self, key: str, value: object, source: ConfigSource | None = None, detail: str = "") -> None:
-        src = source or self._active_source
-        det = detail or self._active_detail
-        entry = _SourceEntry(value, src, det)
-
-        if key not in self._entries:
-            self._entries[key] = [entry]
-            return
-
-        stack = self._entries[key]
-        top = stack[-1]
-        incoming_priority = _SOURCE_PRIORITY.get(src, 0)
-        current_priority = _SOURCE_PRIORITY.get(top.source, 0)
-
-        if incoming_priority >= current_priority:
-            stack.append(entry)
-        else:
-            stack.insert(len(stack) - 1, entry)
-
-    def get_current(self, key: str) -> _SourceEntry | None:
-        stack = self._entries.get(key)
-        if stack:
-            return stack[-1]
-        return None
-
-    def get_overridden(self, key: str) -> list[_SourceEntry]:
-        stack = self._entries.get(key, [])
-        if len(stack) <= 1:
-            return []
-        return sorted(stack[:-1], key=lambda e: _SOURCE_PRIORITY.get(e.source, 0))
-
-    def get_all_keys(self) -> set[str]:
-        return set(self._entries.keys())
-
-    def set_active_source(self, source: ConfigSource, detail: str = "") -> None:
-        self._active_source = source
-        self._active_detail = detail
-
-    def reset_active_source(self) -> None:
-        self._active_source = ConfigSource.FRAMEWORK_DEFAULT
-        self._active_detail = ""
-
-    def snapshot(self) -> dict[str, list[_SourceEntry]]:
-        return {key: [e.copy() for e in entries] for key, entries in self._entries.items()}
-
-    def restore(self, snapshot: dict[str, list[_SourceEntry]]) -> None:
-        self._entries = {key: [e.copy() for e in entries] for key, entries in snapshot.items()}
-
-
-class ConfigSourceInfo:
-    __slots__ = ("source", "detail")
-
-    def __init__(self, source: ConfigSource, detail: str = ""):
-        self.source = source
-        self.detail = detail
-
-    @override
-    def __repr__(self) -> str:
-        display = _SOURCE_DISPLAY.get(self.source, str(self.source))
-        if self.detail:
-            return f"{display} ({self.detail})"
-        return display
 
 
 class ConfigDefaults:
@@ -185,8 +66,6 @@ class ConfigDefaults:
     # List of environment variable names to inherit from the local process environment.
     # These are passed to every shell command, with lower priority than config.ENV.
     INHERIT_ENV: Sequence[str] = ()
-    # Auto-approve all operations without prompting (used by CLI --yes flag)
-    YES: bool = False
 
 
 config_defaults = {key: value for key, value in ConfigDefaults.__dict__.items() if key.isupper()}
@@ -325,180 +204,29 @@ config_checkers = {
 }
 
 
-ENV_VAR_PREFIX = "PYINFRA_"
-
-ENV_VAR_TO_CONFIG_KEY: dict[str, str] = {
-    "FAIL_PERCENT": "FAIL_PERCENT",
-    "CONNECT_TIMEOUT": "CONNECT_TIMEOUT",
-    "TEMP_DIR": "TEMP_DIR",
-    "PARALLEL": "PARALLEL",
-    "REQUIRE_PYINFRA_VERSION": "REQUIRE_PYINFRA_VERSION",
-    "REQUIRE_PACKAGES": "REQUIRE_PACKAGES",
-    "SU_USER": "SU_USER",
-    "USE_SU_LOGIN": "USE_SU_LOGIN",
-    "SU_SHELL": "SU_SHELL",
-    "PRESERVE_SU_ENV": "PRESERVE_SU_ENV",
-    "SU_PASSWORD": "SU_PASSWORD",
-    "SUDO": "SUDO",
-    "SUDO_USER": "SUDO_USER",
-    "PRESERVE_SUDO_ENV": "PRESERVE_SUDO_ENV",
-    "USE_SUDO_LOGIN": "USE_SUDO_LOGIN",
-    "SUDO_PASSWORD": "SUDO_PASSWORD",
-    "DOAS": "DOAS",
-    "DOAS_USER": "DOAS_USER",
-    "DZDO": "DZDO",
-    "DZDO_USER": "DZDO_USER",
-    "IGNORE_ERRORS": "IGNORE_ERRORS",
-    "SHELL": "SHELL",
-    "DIFF": "DIFF",
-    "RETRY": "RETRY",
-    "RETRY_DELAY": "RETRY_DELAY",
-    "YES": "YES",
-}
-
-
-def _parse_env_value(value: str, target_type: type):
-    if target_type is bool:
-        return value.lower() in ("1", "true", "yes", "on")
-    if target_type is int:
-        return int(value)
-    if target_type in (list, tuple, Sequence):
-        return [v.strip() for v in value.split(",") if v.strip()]
-    return value
-
-
-class ConfigResolver:
-    def __init__(self, config: "Config"):
-        self.config = config
-        self._registry = config._registry
-
-    def set_from(self, source: ConfigSource, detail: str = "") -> "ConfigResolver":
-        self._registry.set_active_source(source, detail)
-        return self
-
-    def load_env_vars(self) -> None:
-        for env_suffix, config_key in ENV_VAR_TO_CONFIG_KEY.items():
-            env_var = f"{ENV_VAR_PREFIX}{env_suffix}"
-            if env_var in environ:
-                raw_value = environ[env_var]
-                default_value = getattr(ConfigDefaults, config_key, None)
-                target_type = type(default_value) if default_value is not None else str
-                try:
-                    parsed_value = _parse_env_value(raw_value, target_type)
-                except (ValueError, TypeError):
-                    parsed_value = raw_value
-                self._registry.record(config_key, parsed_value, ConfigSource.ENV_VAR, env_var)
-                object.__setattr__(self.config, config_key, parsed_value)
-
-    def load_config_file(self, config_filename: str) -> None:
-        from pyinfra_cli.util import exec_file
-
-        resolved = config_filename
-        if state.cwd:
-            resolved = path.join(state.cwd, config_filename)
-        if path.exists(resolved):
-            self._registry.set_active_source(ConfigSource.CONFIG_FILE, resolved)
-            try:
-                exec_file(resolved)
-            finally:
-                self._registry.reset_active_source()
-
-    def apply_all(self, config_filename: str, cli_args: dict[str, tuple[object, str]]) -> "Config":
-        self.load_env_vars()
-        self.load_config_file(config_filename)
-        for config_key, (cli_value, cli_arg_name) in cli_args.items():
-            self._registry.record(config_key, cli_value, ConfigSource.CLI_ARG, cli_arg_name)
-            object.__setattr__(self.config, config_key, cli_value)
-        self.config.lock_current_state()
-        return self.config
-
-    def get_source_summary(self) -> dict[str, tuple[object, ConfigSourceInfo, list[ConfigSourceInfo]]]:
-        result = {}
-        for key in config_defaults.keys():
-            entry = self._registry.get_current(key)
-            if entry is None:
-                continue
-            overridden = self._registry.get_overridden(key)
-            overridden_infos = [
-                ConfigSourceInfo(e.source, e.detail) for e in overridden
-            ]
-            result[key] = (
-                entry.value,
-                ConfigSourceInfo(entry.source, entry.detail),
-                overridden_infos,
-            )
-        return result
-
-    def print_debug_summary(self, log) -> None:
-        log.debug("--> Configuration:")
-        for key, (value, source_info, overridden) in sorted(self.get_source_summary().items()):
-            display_value = repr(value)
-            if len(display_value) > 80:
-                display_value = display_value[:77] + "..."
-            line = f"    {key} = {display_value}"
-            line += f"  [from: {source_info}]"
-            if overridden:
-                parts = "; ".join(
-                    f"{_SOURCE_DISPLAY.get(o.source, str(o.source))} ({o.detail})"
-                    if o.detail else _SOURCE_DISPLAY.get(o.source, str(o.source))
-                    for o in overridden
-                )
-                line += f"  [overridden: {parts}]"
-            log.debug(line)
-
-
 class Config(ConfigDefaults):
     """
     The default/base configuration options for a pyinfra deploy.
     """
 
     def __init__(self, **kwargs):
-        self._registry = SourceRegistry()
-
+        # Always apply some env
         env = kwargs.pop("ENV", {})
-        object.__setattr__(self, "ENV", env)
+        self.ENV = env
 
-        for key, value in config_defaults.items():
-            self._registry.record(key, value, ConfigSource.FRAMEWORK_DEFAULT)
-            object.__setattr__(self, key, value)
+        config = config_defaults.copy()
+        config.update(kwargs)
 
-        for key, value in kwargs.items():
-            self._registry.record(key, value, ConfigSource.FRAMEWORK_DEFAULT, "constructor")
-            object.__setattr__(self, key, value)
-            checker = config_checkers.get(key)
-            if checker:
-                checker(value)
+        for key, value in config.items():
+            setattr(self, key, value)
 
     @override
     def __setattr__(self, key, value):
-        if key.startswith("_"):
-            object.__setattr__(self, key, value)
-            return
-
-        if key == "ENV":
-            object.__setattr__(self, key, value)
-            return
-
-        self._registry.record(key, value)
-        object.__setattr__(self, key, value)
+        super().__setattr__(key, value)
 
         checker = config_checkers.get(key)
         if checker:
             checker(value)
-
-    def get_source(self, key: str) -> ConfigSourceInfo | None:
-        entry = self._registry.get_current(key)
-        if entry:
-            return ConfigSourceInfo(entry.source, entry.detail)
-        return None
-
-    def get_all_sources(self) -> dict[str, ConfigSourceInfo]:
-        result = {}
-        for key in self._registry.get_all_keys():
-            entry = self._registry.get_current(key)
-            if entry:
-                result[key] = ConfigSourceInfo(entry.source, entry.detail)
-        return result
 
     def get_current_state(self):
         return [(key, getattr(self, key)) for key in config_defaults.keys()]
@@ -509,20 +237,9 @@ class Config(ConfigDefaults):
 
     def lock_current_state(self) -> None:
         self._locked_config = self.get_current_state()
-        self._locked_registry = self._registry.snapshot()
 
     def reset_locked_state(self) -> None:
-        if hasattr(self, "_locked_registry"):
-            self._registry.restore(self._locked_registry)
-        for key, value in self._locked_config:
-            object.__setattr__(self, key, value)
+        self.set_current_state(self._locked_config)
 
     def copy(self) -> "Config":
-        new_config = object.__new__(Config)
-        new_config._registry = SourceRegistry()
-        env = self.ENV  # type: ignore[attr-defined]
-        object.__setattr__(new_config, "ENV", env)
-        for key, value in self.get_current_state():
-            object.__setattr__(new_config, key, value)
-        new_config._registry.restore(self._registry.snapshot())
-        return new_config
+        return Config(**dict(self.get_current_state()))

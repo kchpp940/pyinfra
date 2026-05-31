@@ -14,6 +14,7 @@ from pyinfra.api.util import get_file_io
 from .base import BaseConnector
 from .util import (
     CommandOutput,
+    DependencyCheck,
     execute_command_with_sudo_retry,
     make_unix_command_for_host,
     run_local_process,
@@ -21,6 +22,14 @@ from .util import (
 
 if TYPE_CHECKING:
     from pyinfra.api.arguments import ConnectorArguments
+
+
+_LOCAL_DEPENDENCY_CHECKS: list[DependencyCheck] = [
+    DependencyCheck("local_command", "sh", "Shell interpreter"),
+    DependencyCheck("local_command", "cp", "File copy utility"),
+    DependencyCheck("local_command", "chmod", "File permission utility"),
+    DependencyCheck("local_directory", "temp_dir", "Temporary directory"),
+]
 
 
 class LocalConnector(BaseConnector):
@@ -38,6 +47,8 @@ class LocalConnector(BaseConnector):
 
     handles_execution = True
 
+    dependency_checks = _LOCAL_DEPENDENCY_CHECKS
+
     @override
     @staticmethod
     def make_names_data(name=None):
@@ -45,6 +56,10 @@ class LocalConnector(BaseConnector):
             raise InventoryError("Cannot have more than one @local")
 
         yield "@local", {}, ["@local"]
+
+    @override
+    def connect(self) -> None:
+        super().connect()
 
     @override
     def run_shell_command(

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from pyinfra.api.host import Host, HostData
     from pyinfra.api.state import State
 
-    from .util import CommandOutput
+    from .util import CommandOutput, DependencyCheck
 
 
 T = TypeVar("T")
@@ -73,6 +73,8 @@ class BaseConnector(abc.ABC):
     data_cls: type[Any] = ConnectorData
     data_meta: dict[str, DataMeta] = {}
 
+    dependency_checks: list[DependencyCheck] = []
+
     def __init__(self, state: State, host: Host):
         self.state = state
         self.host = host
@@ -89,12 +91,25 @@ class BaseConnector(abc.ABC):
     def connect(self) -> None:
         """
         Connect this connector instance. Should raise ConnectError exceptions to indicate failure.
+        Subclasses should call super().connect() at the beginning to run dependency checks.
         """
+        self.run_dependency_checks("pre_connect")
 
     def disconnect(self) -> None:
         """
         Disconnect this connector instance.
         """
+
+    def run_dependency_checks(self, phase: str) -> None:
+        """
+        Run all dependency checks declared on this connector for the given phase
+        (``"pre_connect"`` or ``"post_connect"``).  Collects all failures and
+        raises a single ``ConnectError`` listing every missing dependency.
+        """
+        from .util import run_dependency_checks
+
+        report = run_dependency_checks(self.dependency_checks, self.host, phase)
+        report.raise_if_failed()
 
     @abc.abstractmethod
     def run_shell_command(

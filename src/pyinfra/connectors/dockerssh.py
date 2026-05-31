@@ -13,7 +13,11 @@ from pyinfra.progress import progress_spinner
 
 from .base import BaseConnector
 from .ssh import SSHConnector
-from .util import extract_control_arguments, make_unix_command_for_host
+from .util import (
+    DependencyCheck,
+    extract_control_arguments,
+    make_unix_command_for_host,
+)
 
 if TYPE_CHECKING:
     from pyinfra.api.arguments import ConnectorArguments
@@ -77,7 +81,23 @@ class DockerSSHConnector(BaseConnector):
 
     @override
     def connect(self) -> None:
+        super().connect()
         self.ssh.connect()
+
+        self.dependency_checks = [
+            DependencyCheck(
+                "remote_command",
+                self.docker_cmd,
+                f"{self.docker_cmd} container runtime",
+                phase="post_connect",
+            ),
+            DependencyCheck("remote_command", "sh", "Shell interpreter", phase="post_connect"),
+            DependencyCheck("remote_command", "cp", "File copy utility", phase="post_connect"),
+            DependencyCheck(
+                "remote_directory", "temp_dir", "Temporary directory", phase="post_connect"
+            ),
+        ]
+        self.run_dependency_checks("post_connect")
 
         if "docker_container_id" in self.host.host_data:  # user can provide a docker_container_id
             return
