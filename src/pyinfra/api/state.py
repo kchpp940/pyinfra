@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pyinfra.api.host import Host
     from pyinfra.api.inventory import Inventory
     from pyinfra.api.operation import OperationMeta
+    from pyinfra.api.plan import DeployPlan, OperationPlan, FactInfo
 
 
 # Work out the max parallel we can achieve with the open files limit of the user/process,
@@ -121,6 +122,9 @@ class StateOperationHostData:
     global_arguments: AllArguments
     operation_meta: OperationMeta
     parent_op_hash: str | None = None
+    plan_entry: OperationPlan | None = None
+    _cached_commands: list[PyinfraCommand] | None = None
+    _cached_facts: list[FactInfo] | None = None
 
 
 class StateHostMeta:
@@ -182,6 +186,9 @@ class State:
     current_exec_filename: str | None = None
     current_op_file_number: int = 0
     should_raise_failed_hosts: Callable[[State], bool] | None = None
+
+    # Cached deploy plan for unified preview/output
+    _deploy_plan: DeployPlan | None = None
 
     def __init__(
         self,
@@ -428,3 +435,31 @@ class State:
         if not isinstance(limit_hosts, list):
             return True
         return host in limit_hosts
+
+    def get_deploy_plan(self, force_generate: bool = False) -> DeployPlan:
+        """
+        Get the unified deploy plan, generating it if necessary.
+
+        This is the single source of truth for all plan-related output.
+        The plan is cached until invalidated.
+
+        Args:
+            force_generate: Force regeneration even if cached
+
+        Returns:
+            DeployPlan: The unified deployment plan
+        """
+        if self._deploy_plan is None or force_generate:
+            from pyinfra.api.plan import generate_deploy_plan
+
+            self._deploy_plan = generate_deploy_plan(self)
+        return self._deploy_plan
+
+    def invalidate_deploy_plan(self) -> None:
+        """
+        Invalidate the cached deploy plan.
+
+        Call this when operations are added or modified to ensure
+        the next call to get_deploy_plan() generates fresh data.
+        """
+        self._deploy_plan = None

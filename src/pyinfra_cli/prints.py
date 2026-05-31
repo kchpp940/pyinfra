@@ -100,59 +100,62 @@ def print_state_operations_json(state: State) -> None:
     print_json(payload)
 
 
-def build_plan_json(state: State) -> list[dict]:
-    operations: list[dict] = []
-    for op_hash in state.get_op_order():
-        hosts_in_op: list[str] = []
-        hosts_maybe_in_op: list[str] = []
-        for host in state.inventory.iter_activated_hosts():
-            if op_hash not in state.ops[host]:
-                continue
-            op_data = state.get_op_data_for_host(host, op_hash)
-            if not op_data.operation_meta._maybe_is_change:
-                continue
-            if op_data.global_arguments["_if"]:
-                hosts_maybe_in_op.append(host.name)
-            else:
-                hosts_in_op.append(host.name)
+def build_plan_json(state: State, detailed: bool = False) -> dict:
+    """
+    Build JSON plan output using the unified DeployPlan data structure.
 
-        meta = state.op_meta[op_hash]
-        operations.append(
-            {
-                "op_hash": op_hash,
-                "name": pretty_op_name(meta),
-                "names": sorted(meta.names),
-                "args": list(meta.args),
-                "hosts_with_change": sorted(hosts_in_op),
-                "hosts_with_conditional_change": sorted(hosts_maybe_in_op),
-            }
-        )
-    return operations
+    This is the single source of truth for all plan JSON output,
+    ensuring consistency between dry-run and regular deploy previews.
+
+    Args:
+        state: The pyinfra State object
+        detailed: If True, include command details and sudo requirements
+
+    Returns:
+        dict: The plan in JSON-serializable format
+    """
+    deploy_plan = state.get_deploy_plan()
+    plan_dict = deploy_plan.to_dict()
+
+    if not detailed:
+        for host_plan in plan_dict["hosts"].values():
+            for op_plan in host_plan["operations"]:
+                del op_plan["commands"]
+                del op_plan["facts"]
+                del op_plan["global_arguments"]
+
+    return plan_dict
 
 
 def build_results_json(state: State) -> dict:
+    deploy_plan = state.get_deploy_plan()
     operations: list[dict] = []
     totals = {"hosts": 0, "success": 0, "error": 0, "no_change": 0}
 
-    for op_hash in state.get_op_order():
+    for op_hash in deploy_plan.op_order:
         hosts_in_op = 0
         success: list[str] = []
         error: list[str] = []
         no_change: list[str] = []
 
-        for host in state.inventory.iter_activated_hosts():
-            if op_hash not in state.ops[host]:
+        for host_plan in deploy_plan.iter_host_plans():
+            op_plan = host_plan.get_operation(op_hash)
+            if op_plan is None:
                 continue
 
             hosts_in_op += 1
-            op_meta = state.ops[host][op_hash].operation_meta
-            if op_meta.did_succeed(_raise_if_not_complete=False):
-                if op_meta.did_change():
-                    success.append(host.name)
+            exec_result = op_plan.execution
+
+            if exec_result.success is True:
+                if exec_result.did_change:
+                    success.append(host_plan.host_name)
                 else:
-                    no_change.append(host.name)
-            else:
-                error.append(host.name)
+                    no_change.append(host_plan.host_name)
+            elif exec_result.success is False:
+                if exec_result.ignored_error:
+                    no_change.append(host_plan.host_name)
+                else:
+                    error.append(host_plan.host_name)
 
         meta = state.op_meta[op_hash]
         operations.append(
@@ -180,8 +183,18 @@ def build_results_json(state: State) -> dict:
     }
 
 
-def print_run_json(state: State, dry: bool) -> None:
-    payload: dict = {"plan": build_plan_json(state)}
+def print_run_json(state: State, dry: bool, detailed: bool = False) -> None:
+    """
+    Print run JSON output using the unified DeployPlan data structure.
+
+    This is the single source of truth for all JSON plan output.
+
+    Args:
+        state: The pyinfra State object
+        dry: Whether this is a dry run
+        detailed: If True, include command details in the plan
+    """
+    payload: dict = {"plan": build_plan_json(state, detailed=detailed)}
     if dry:
         payload["results"] = None
     else:
@@ -359,28 +372,56 @@ def pretty_op_name(op_meta):
     return name
 
 
-def print_meta(state: State):
+def print_meta(state: State, detailed: bool = False):
+    """
+    Print deployment meta information using the unified DeployPlan.
+
+    This is the single source of truth for all plan preview output,
+    ensuring consistency between dry-run and regular deploy previews.
+
+    Args:
+        state: The pyinfra State object
+        detailed: If True, include command details and sudo requirements
+    """
+    deploy_plan = state.get_deploy_plan()
+
+    if detailed:
+        _print_detailed_plan(deploy_plan)
+    else:
+        _print_summary_plan(state, deploy_plan)
+
+
+def _print_summary_plan(state: State, deploy_plan):
+    """Print a summary view of the deployment plan."""
     rows: list[tuple[Callable, list[str] | str]] = [
-        (logger.info, ["Operation", "Change", "Conditional Change"]),
+        (logger.info, ["Operation", "Change", "Conditional Change", "Sudo", "Dzdo"]),
     ]
 
-    for op_hash in state.get_op_order():
+    for op_hash in deploy_plan.op_order:
         hosts_in_op = []
         hosts_maybe_in_op = []
-        for host in state.inventory.iter_activated_hosts():
-            if op_hash in state.ops[host]:
-                op_data = state.get_op_data_for_host(host, op_hash)
-                if op_data.operation_meta._maybe_is_change:
-                    if op_data.global_arguments["_if"]:
-                        hosts_maybe_in_op.append(host.name)
-                    else:
-                        hosts_in_op.append(host.name)
+        requires_sudo = False
+        requires_dzdo = False
 
+        for host_plan in deploy_plan.iter_host_plans():
+            for op_plan in host_plan.operations:
+                if op_plan.op_hash == op_hash:
+                    if op_plan.will_change:
+                        if op_plan.is_conditional:
+                            hosts_maybe_in_op.append(host_plan.host_name)
+                        else:
+                            hosts_in_op.append(host_plan.host_name)
+                    if op_plan.requires_sudo:
+                        requires_sudo = True
+                    if op_plan.requires_dzdo:
+                        requires_dzdo = True
+
+        meta = state.op_meta[op_hash]
         rows.append(
             (
                 logger.info,
                 [
-                    pretty_op_name(state.op_meta[op_hash]),
+                    pretty_op_name(meta),
                     (
                         "-"
                         if len(hosts_in_op) == 0
@@ -391,6 +432,8 @@ def print_meta(state: State):
                         if len(hosts_maybe_in_op) == 0
                         else f"{len(hosts_maybe_in_op)} ({truncate(', '.join(sorted(hosts_maybe_in_op)), 48)})"
                     ),
+                    "Yes" if requires_sudo else "-",
+                    "Yes" if requires_dzdo else "-",
                 ],
             )
         )
@@ -398,32 +441,87 @@ def print_meta(state: State):
     print_rows(rows)
 
 
+def _print_detailed_plan(deploy_plan):
+    """Print a detailed view of the deployment plan including commands."""
+    for host_plan in deploy_plan.iter_host_plans():
+        logger.info(f"\n{host_plan.host_name} (groups: {', '.join(host_plan.host_groups) or 'none'})")
+
+        for op_plan in host_plan.operations:
+            status = "Change" if op_plan.will_change else "No change"
+            if op_plan.is_conditional:
+                status = f"Conditional ({status.lower()})"
+
+            exec_info = ""
+            if op_plan.execution.success is not None:
+                exec_status = "Success" if op_plan.execution.success else "Error"
+                if op_plan.execution.success and not op_plan.execution.did_change:
+                    exec_status = "No change"
+                if op_plan.execution.ignored_error:
+                    exec_status = "Ignored error"
+                if op_plan.execution.retry_attempts > 0:
+                    exec_status = f"{exec_status} (retry {op_plan.execution.retry_attempts}/{op_plan.execution.max_retries})"
+                exec_info = f" → {exec_status}"
+
+            sudo_info = []
+            if op_plan.requires_sudo:
+                sudo_info.append("sudo")
+            if op_plan.requires_dzdo:
+                sudo_info.append("dzdo")
+
+            op_name = op_plan.names[0] if op_plan.names else "Unnamed operation"
+            if op_plan.args:
+                op_name = f"{op_name} ({', '.join(op_plan.args)})"
+
+            logger.info(f"  → {op_name}: {status}{exec_info}")
+            if sudo_info:
+                logger.info(f"    Privileges: {', '.join(sudo_info)}")
+
+            if op_plan.skip_reason and not op_plan.will_change:
+                logger.info(f"    Skip reason: {op_plan.skip_reason}")
+
+            if op_plan.facts:
+                fact_names = ", ".join(f.name for f in op_plan.facts)
+                logger.info(f"    Facts: {fact_names}")
+
+            if op_plan.commands:
+                logger.info(f"    Commands ({len(op_plan.commands)}):")
+                for cmd in op_plan.commands:
+                    logger.info(f"      - {cmd.representation}")
+
+
 def print_results(state: State):
+    deploy_plan = state.get_deploy_plan()
+
     rows: list[tuple[Callable, list[str] | str]] = [
         (logger.info, ["Operation", "Hosts", "Success", "Error", "No Change"]),
     ]
 
     totals = {"hosts": 0, "success": 0, "error": 0, "no_change": 0}
 
-    for op_hash in state.get_op_order():
+    for op_hash in deploy_plan.op_order:
         hosts_in_op = 0
         hosts_in_op_success: list[str] = []
         hosts_in_op_error: list[str] = []
         hosts_in_op_no_change: list[str] = []
-        for host in state.inventory.iter_activated_hosts():
-            if op_hash not in state.ops[host]:
+
+        for host_plan in deploy_plan.iter_host_plans():
+            op_plan = host_plan.get_operation(op_hash)
+            if op_plan is None:
                 continue
 
             hosts_in_op += 1
+            exec_result = op_plan.execution
 
-            op_meta = state.ops[host][op_hash].operation_meta
-            if op_meta.did_succeed(_raise_if_not_complete=False):
-                if op_meta.did_change():
-                    hosts_in_op_success.append(host.name)
+            if exec_result.success is True:
+                if exec_result.did_change:
+                    hosts_in_op_success.append(host_plan.host_name)
                 else:
-                    hosts_in_op_no_change.append(host.name)
-            else:
-                hosts_in_op_error.append(host.name)
+                    hosts_in_op_no_change.append(host_plan.host_name)
+            elif exec_result.success is False:
+                if exec_result.ignored_error:
+                    hosts_in_op_no_change.append(host_plan.host_name)
+                else:
+                    hosts_in_op_error.append(host_plan.host_name)
 
         row = [
             pretty_op_name(state.op_meta[op_hash]),

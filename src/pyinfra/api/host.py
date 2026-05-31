@@ -28,6 +28,7 @@ from .util import memoize, sha1_hash
 if TYPE_CHECKING:
     from pyinfra.api.arguments import AllArguments
     from pyinfra.api.inventory import Inventory
+    from pyinfra.api.plan import FactRecorder
     from pyinfra.api.state import State
 
 
@@ -128,6 +129,11 @@ class Host:
     # Current context during operation execution
     executing_op_hash: str | None = None
     nested_executing_op_hash: str | None = None
+
+    # Fact dependency recorder — set by fact_recording() context manager
+    # during plan generation.  When not None, get_fact() records the
+    # dependency before delegating to the real lookup.
+    _fact_recorder: FactRecorder | None = None
 
     loop_position: list[int]
 
@@ -367,7 +373,16 @@ class Host:
     def get_fact(self, name_or_cls, *args, **kwargs):
         """
         Get a fact for this host, reading from the cache if present.
+
+        If a FactRecorder is attached (via the ``fact_recording()`` context
+        manager during plan generation), the fact dependency is recorded
+        before delegating to the real lookup.
         """
+        if self._fact_recorder is not None:
+            fact_name = getattr(name_or_cls, "name", None) or getattr(name_or_cls, "__name__", str(name_or_cls))
+            if not isinstance(fact_name, str):
+                fact_name = str(fact_name)
+            self._fact_recorder.record(fact_name, args, kwargs)
         return get_fact(self.state, self, name_or_cls, args=args, kwargs=kwargs)
 
     # Connector proxy

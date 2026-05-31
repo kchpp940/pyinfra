@@ -73,6 +73,15 @@ CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
     help="Don't execute operations on the target hosts.",
 )
 @click.option(
+    "--plan-details",
+    is_flag=True,
+    default=False,
+    help=(
+        "Show detailed deployment plan including commands, "
+        "sudo requirements and skip reasons in dry-run mode."
+    ),
+)
+@click.option(
     "--diff",
     is_flag=True,
     default=False,
@@ -330,6 +339,7 @@ def _main(
     group_data,
     config_filename: str,
     dry: bool,
+    plan_details: bool,
     diff: bool,
     yes: bool,
     limit: Iterable,
@@ -443,6 +453,11 @@ def _main(
         state, config, command, original_operations, operations, json_output=json_output
     )
 
+    # Generate the unified deploy plan once — all output paths read from
+    # this single object so dry-run, JSON, and post-execution results are
+    # always consistent.
+    state.get_deploy_plan(force_generate=True)
+
     # Print proposed changes, execute unless --dry, and exit
     #
     if can_diff and not json_output:
@@ -450,7 +465,7 @@ def _main(
             logger.info("--> Skipping change detection")
         else:
             logger.info("--> Detected changes:")
-            print_meta(state)
+            print_meta(state, detailed=plan_details)
             click.echo(
                 """
     Detected changes may not include every change pyinfra will execute.
@@ -472,14 +487,17 @@ def _main(
 
     if dry:
         if json_output:
-            print_run_json(state, dry=True)
+            print_run_json(state, dry=True, detailed=plan_details)
+        elif plan_details:
+            logger.info("--> Detailed deployment plan:")
+            print_meta(state, detailed=True)
         _exit()
 
     if can_diff and not yes:
         if json_output:
             # Non-interactive JSON run without --yes: emit the proposed
             # changes (like --dry) and exit without touching the host.
-            print_run_json(state, dry=True)
+            print_run_json(state, dry=True, detailed=plan_details)
             _exit()
         if not _do_confirm("Detected changes displayed above, skip this step with -y"):
             _exit()
@@ -491,7 +509,7 @@ def _main(
     logger.info("--> Results:")
     state.set_stage(StateStage.Disconnect)
     if json_output:
-        print_run_json(state, dry=False)
+        print_run_json(state, dry=False, detailed=plan_details)
     else:
         print_results(state)
     _exit()

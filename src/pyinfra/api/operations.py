@@ -78,6 +78,40 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         {key: global_arguments[key] for key in executor_kwarg_keys if key in global_arguments},  # type: ignore[literal-required] # noqa
     )
 
+    # Check _if condition — this was previously inside command_generator(),
+    # now we evaluate it upfront against the cached command list.
+    _ifs = global_arguments.get("_if")
+    if _ifs is not None:
+        should_skip = False
+        if isinstance(_ifs, list):
+            should_skip = not all(_if() for _if in _ifs)
+        elif callable(_ifs):
+            should_skip = not _ifs()
+        if should_skip:
+            op_data.operation_meta.set_complete(
+                True,
+                [],
+                CommandOutput([]),
+            )
+            if op_data.plan_entry is not None:
+                from pyinfra.api.plan import OpExecutionResult
+
+                op_data.plan_entry.execution = OpExecutionResult(
+                    success=True,
+                    did_change=False,
+                )
+            logger.info(f"{host.print_prefix}{format_text('Skipped', 'blue')}")
+            return True
+
+    # Use cached commands if available (avoids re-generating and keeps
+    # plan and execution using the exact same command list).
+    if op_data._cached_commands is not None:
+        command_iter: list[PyinfraCommand] = op_data._cached_commands
+    else:
+        # Fallback for API mode where should_check_for_changes was False
+        # and no cache was built during registration.
+        command_iter = list(op_data.command_generator())
+
     retry_attempt = 0
     did_error = False
     executed_commands = 0
@@ -91,7 +125,7 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         commands = []
         all_output_lines = []
 
-        for command in op_data.command_generator():
+        for command in command_iter:
             commands.append(command)
             status = False
             connector_arguments = base_connector_arguments.copy()
@@ -240,6 +274,19 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         retry_attempts=retry_attempt,
         max_retries=retries,
     )
+
+    if op_data.plan_entry is not None:
+        did_change = op_success and executed_commands > 0
+        from pyinfra.api.plan import OpExecutionResult
+
+        op_data.plan_entry.execution = OpExecutionResult(
+            success=op_success,
+            did_change=did_change,
+            commands_executed=executed_commands,
+            ignored_error=ignore_errors if did_error else False,
+            retry_attempts=retry_attempt,
+            max_retries=retries,
+        )
 
     return return_status
 

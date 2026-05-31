@@ -25,10 +25,7 @@ from pyinfra.facts.uv import (
     UvTools,
 )
 from pyinfra.operations import files
-from pyinfra.operations.util.packaging import (
-    PYTHON_PACKAGE_PROFILE,
-    ensure_packages,
-)
+from pyinfra.operations.util.packaging import PkgInfo, ensure_packages
 
 # see  (see https://docs.astral.sh/uv/) for full details on uv
 
@@ -87,22 +84,21 @@ def packages(
     if packages:
         if isinstance(packages, str):
             packages = [packages]
-        # Use Python package profile for PEP-503 name canonicalization and
-        # PEP-508 requirement parsing. Fact keys are normalized via the profile
-        # so that lookup, declaration, and command generation all use the
-        # same identity rules.
-        current_packages = PYTHON_PACKAGE_PROFILE.normalize_fact_keys(host.get_fact(UvPipPackages))
+        # PEP-0426 states that Python packages should be compared using lowercase, so lowercase the
+        # current packages. PkgInfo.from_pep508 takes care of the package name
+        current_packages = {
+            pkg.lower(): version for pkg, version in host.get_fact(UvPipPackages).items()
+        }
 
         yield from ensure_packages(
             host,
-            packages,
+            list(filter(None, (PkgInfo.from_pep508(package) for package in packages))),
             current_packages,
             present,
             install_command=install_command,
             uninstall_command=uninstall_command,
             upgrade_command=upgrade_command,
             latest=latest,
-            profile=PYTHON_PACKAGE_PROFILE,
         )
 
     if (not requirements) and (not packages):
@@ -191,21 +187,22 @@ def tools(
     uninstall_command = f"{UV_CMD} tool uninstall --no-progress{extras}"
     upgrade_command = f"{UV_CMD} tool install --upgrade --no-progress{extras}"
 
-    already_installed = PYTHON_PACKAGE_PROFILE.normalize_fact_keys(host.get_fact(UvTools))
+    already_installed = {pkg.lower(): version for pkg, version in host.get_fact(UvTools).items()}
 
     # uv tool install supports only one package name at a time
     if tools:
         for tool in [tools] if isinstance(tools, str) else tools:
+            if (pkg_info := PkgInfo.from_pep508(tool)) is None:
+                continue  # PkgInfo.from_pep508 logged a warning
             yield from ensure_packages(
                 host,
-                [tool],
+                [pkg_info],
                 already_installed,
                 present,
                 install_command=install_command,
                 uninstall_command=uninstall_command,
                 upgrade_command=upgrade_command,
                 latest=latest,
-                profile=PYTHON_PACKAGE_PROFILE,
             )
     else:
         host.noop("no tools requested to be (un)installed")

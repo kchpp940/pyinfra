@@ -23,7 +23,7 @@ from pyinfra.facts.files import File
 from pyinfra.facts.server import Date
 from pyinfra.operations import files, gpg
 
-from .util.packaging import APT_PACKAGE_PROFILE, ensure_packages
+from .util.packaging import ensure_packages
 
 APT_UPDATE_FILENAME = "/var/lib/apt/periodic/update-success-stamp"
 APT_KEYRING_DIRS = ["/etc/apt/trusted.gpg.d", "/etc/apt/keyrings", "/usr/share/keyrings"]
@@ -663,18 +663,14 @@ def packages(
     uninstall_command = " ".join(uninstall_command_args)
 
     # Compare/ensure packages are present/not
-    # Use APT_PACKAGE_PROFILE which applies Debian-style case-insensitive
-    # name normalization (lowercase only, not PEP-503 canonicalization).
-    current_packages = APT_PACKAGE_PROFILE.normalize_fact_keys(host.get_fact(DebPackages))
     yield from ensure_packages(
         host,
         packages,
-        current_packages,
+        host.get_fact(DebPackages),
         present,
         install_command=noninteractive_apt(install_command, force=force),
         uninstall_command=noninteractive_apt(uninstall_command, force=force),
         upgrade_command=noninteractive_apt(upgrade_command, force=force),
-        version_join=None,
+        version_join="=",
         latest=latest,
-        profile=APT_PACKAGE_PROFILE,
     )
