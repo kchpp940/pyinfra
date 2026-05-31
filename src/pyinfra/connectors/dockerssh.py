@@ -97,11 +97,15 @@ class DockerSSHConnector(BaseConnector):
                     ),
                 )
                 if not status:
-                    raise OSError(output.stderr)
+                    error_msg = str(getattr(output, "stderr", None) or "Failed to start Docker container")
+                    self.health_recorder.on_connect_failed(error_msg)
+                    raise OSError(getattr(output, "stderr", error_msg))
                 container_id = output.stdout_lines[-1]
 
         except PyinfraError as e:
-            raise ConnectError(e.args[0])
+            error_msg = e.args[0]
+            self.health_recorder.on_connect_failed(error_msg)
+            raise ConnectError(error_msg)
 
         self.host.host_data["docker_container_id"] = container_id
 
@@ -152,12 +156,18 @@ class DockerSSHConnector(BaseConnector):
             command,
         )
 
-        return self.ssh.run_shell_command(
+        status, output = self.ssh.run_shell_command(
             docker_command,
             print_output=print_output,
             print_input=print_input,
             **local_arguments,
         )
+
+        if not status:
+            error_msg = getattr(output, "stderr", None) or "DockerSSH exec command failed"
+            self.health_recorder.on_command_failed(str(error_msg))
+
+        return status, output
 
     @override
     def put_file(
@@ -192,7 +202,9 @@ class DockerSSHConnector(BaseConnector):
         # upload file to remote server
         ssh_status = self.ssh.put_file(local_temp_filename, remote_temp_filename)
         if not ssh_status:
-            raise OSError("Failed to copy file over ssh")
+            error_msg = "Failed to copy file over ssh"
+            self.health_recorder.on_file_transfer_failed(error_msg)
+            raise OSError(error_msg)
 
         try:
             docker_id = self.host.host_data["docker_container_id"]
@@ -218,7 +230,9 @@ class DockerSSHConnector(BaseConnector):
             )
 
         if not status:
-            raise OSError(output.stderr)
+            error_msg = str(getattr(output, "stderr", None) or "File upload to Docker container failed")
+            self.health_recorder.on_file_transfer_failed(error_msg)
+            raise OSError(getattr(output, "stderr", error_msg))
 
         if print_output:
             echo(
@@ -260,7 +274,14 @@ class DockerSSHConnector(BaseConnector):
                 print_input=print_input,
             )
 
+            if not status:
+                error_msg = str(getattr(output, "stderr", None) or "Failed to copy file from Docker container")
+                self.health_recorder.on_file_transfer_failed(error_msg)
+
             ssh_status = self.ssh.get_file(remote_temp_filename, filename_or_io)
+            if not ssh_status:
+                error_msg = "Failed to copy file over ssh"
+                self.health_recorder.on_file_transfer_failed(error_msg)
         finally:
             self.remote_remove(
                 remote_temp_filename,
@@ -272,7 +293,7 @@ class DockerSSHConnector(BaseConnector):
             raise OSError("failed to copy file over ssh")
 
         if not status:
-            raise OSError(output.stderr)
+            raise OSError(getattr(output, "stderr", "Docker command failed"))
 
         if print_output:
             echo(
@@ -293,7 +314,7 @@ class DockerSSHConnector(BaseConnector):
         )
 
         if not remove_status:
-            raise OSError(output.stderr)
+            raise OSError(getattr(output, "stderr", "Failed to remove remote file"))
 
 
 @memoize

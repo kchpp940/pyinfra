@@ -192,7 +192,7 @@ class TestJsonOutput(PatchSSHTestCase):
         assert "plan" in payload
         assert payload["results"] is not None
         results = payload["results"]
-        assert set(results.keys()) == {"operations", "totals", "failed_hosts"}
+        assert set(results.keys()) == {"operations", "totals", "failed_hosts", "hosts"}
         assert results["totals"]["hosts"] >= 1
         assert results["failed_hosts"] == []
 
@@ -224,7 +224,7 @@ class TestJsonOutput(PatchSSHTestCase):
         result = run_cli("-y", "--json", self.inventory, "server.shell", "echo hi")
         payload = self._parse_stdout(result)
         assert payload["results"] is not None
-        assert set(payload["results"].keys()) == {"operations", "totals", "failed_hosts"}
+        assert set(payload["results"].keys()) == {"operations", "totals", "failed_hosts", "hosts"}
 
 
 class TestDirectMainExecution(PatchSSHTestCase):

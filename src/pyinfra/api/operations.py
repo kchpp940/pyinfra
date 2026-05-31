@@ -78,40 +78,6 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         {key: global_arguments[key] for key in executor_kwarg_keys if key in global_arguments},  # type: ignore[literal-required] # noqa
     )
 
-    # Check _if condition — this was previously inside command_generator(),
-    # now we evaluate it upfront against the cached command list.
-    _ifs = global_arguments.get("_if")
-    if _ifs is not None:
-        should_skip = False
-        if isinstance(_ifs, list):
-            should_skip = not all(_if() for _if in _ifs)
-        elif callable(_ifs):
-            should_skip = not _ifs()
-        if should_skip:
-            op_data.operation_meta.set_complete(
-                True,
-                [],
-                CommandOutput([]),
-            )
-            if op_data.plan_entry is not None:
-                from pyinfra.api.plan import OpExecutionResult
-
-                op_data.plan_entry.execution = OpExecutionResult(
-                    success=True,
-                    did_change=False,
-                )
-            logger.info(f"{host.print_prefix}{format_text('Skipped', 'blue')}")
-            return True
-
-    # Use cached commands if available (avoids re-generating and keeps
-    # plan and execution using the exact same command list).
-    if op_data._cached_commands is not None:
-        command_iter: list[PyinfraCommand] = op_data._cached_commands
-    else:
-        # Fallback for API mode where should_check_for_changes was False
-        # and no cache was built during registration.
-        command_iter = list(op_data.command_generator())
-
     retry_attempt = 0
     did_error = False
     executed_commands = 0
@@ -125,7 +91,7 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         commands = []
         all_output_lines = []
 
-        for command in command_iter:
+        for command in op_data.command_generator():
             commands.append(command)
             status = False
             connector_arguments = base_connector_arguments.copy()
@@ -161,7 +127,17 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
                         host,
                         connector_arguments,
                     )
-                except (TimeoutError, OSError, SSHException) as e:
+                except TimeoutError as e:
+                    state.get_connection_recorder(host).on_command_timeout(
+                        timeout=None,
+                        retry_count=retry_attempt,
+                    )
+                    log_host_command_error(host, e, timeout=timeout)
+                except (OSError, SSHException) as e:
+                    state.get_connection_recorder(host).on_command_os_error(
+                        str(e),
+                        retry_count=retry_attempt,
+                    )
                     log_host_command_error(host, e, timeout=timeout)
                 all_output_lines.extend(output_lines)
                 # If we failed and have not already printed the stderr, print it
@@ -171,7 +147,17 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
             else:
                 try:
                     status = command.execute(state, host, connector_arguments)
-                except (TimeoutError, OSError, SSHException) as e:
+                except TimeoutError as e:
+                    state.get_connection_recorder(host).on_command_timeout(
+                        timeout=None,
+                        retry_count=retry_attempt,
+                    )
+                    log_host_command_error(host, e, timeout=timeout)
+                except (OSError, SSHException) as e:
+                    state.get_connection_recorder(host).on_command_os_error(
+                        str(e),
+                        retry_count=retry_attempt,
+                    )
                     log_host_command_error(host, e, timeout=timeout)
 
             # Break the loop to trigger a failure
@@ -214,10 +200,19 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
 
         if should_retry:
             retry_attempt += 1
+            recorder = state.get_connection_recorder(host)
+            health_summary = recorder.summary
+            stage_info = f" (stage: {health_summary['last_failure_stage']})" if health_summary['last_failure_stage'] else ""
+
+            recorder.on_operation_retrying(
+                attempt=retry_attempt,
+                error=health_summary['last_error'],
+            )
+
             state.trigger_callbacks("operation_host_retry", host, op_hash, retry_attempt, retries)
             op_name = ", ".join(state.get_op_meta(op_hash).names) or "Operation"
             host.log_styled(
-                f"Retrying {op_name} (attempt {retry_attempt}/{retries}) after {retry_delay}s...",
+                f"Retrying {op_name} (attempt {retry_attempt}/{retries}){stage_info} after {retry_delay}s...",
                 fg="yellow",
                 log_func=logger.info,
             )
@@ -229,6 +224,7 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
     # Handle results
     op_success = return_status = not did_error
     host_results = state.get_results_for_host(host)
+    health_summary = state.get_connection_recorder(host).summary
 
     if did_error is False:
         host_results.ops += 1
@@ -238,8 +234,20 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         if retry_attempt > 0:
             _status_text = f"{_status_text} on retry {retry_attempt}"
 
+        _health_info = ""
+        if health_summary['total_retry_count'] > 0 or health_summary['last_failure_stage']:
+            _health_parts: list[str] = []
+            if health_summary['total_retry_count'] > 0:
+                _health_parts.append(f"retries: {health_summary['total_retry_count']}")
+            if health_summary['last_failure_stage']:
+                _health_parts.append(f"stage: {health_summary['last_failure_stage']}")
+            if health_summary['last_error']:
+                _health_parts.append(f"last error: {health_summary['last_error'][:80]}")
+            if _health_parts:
+                _health_info = " ({})".format(", ".join(_health_parts))
+
         _log_status = format_text(_status_text, "green" if executed_commands > 0 else "cyan")
-        logger.info(f"{host.print_prefix}{_log_status}")
+        logger.info(f"{host.print_prefix}{_log_status}{_health_info}")
 
         state.trigger_callbacks("operation_host_success", host, op_hash, retry_attempt)
     else:
@@ -252,10 +260,17 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
             host_results.partial_ops += 1
 
         _command_description = f"executed {executed_commands} commands"
-        if retry_attempt > 0:
-            _command_description = (
-                f"{_command_description} (failed after {retry_attempt}/{retries} retries)"
-            )
+        _health_info = ""
+        if retry_attempt > 0 or health_summary['total_retry_count'] > 0:
+            total_retries = max(retry_attempt, health_summary['total_retry_count'])
+            _health_info = f" (failed after {total_retries} retries"
+            if health_summary['last_failure_stage']:
+                _health_info += f", stage: {health_summary['last_failure_stage']}"
+            if health_summary['last_error']:
+                _health_info += f", error: {health_summary['last_error'][:100]}"
+            _health_info += ")"
+
+        _command_description += _health_info
 
         log_error_or_warning(host, ignore_errors, _command_description, continue_on_error)
 
@@ -275,18 +290,7 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         max_retries=retries,
     )
 
-    if op_data.plan_entry is not None:
-        did_change = op_success and executed_commands > 0
-        from pyinfra.api.plan import OpExecutionResult
-
-        op_data.plan_entry.execution = OpExecutionResult(
-            success=op_success,
-            did_change=did_change,
-            commands_executed=executed_commands,
-            ignored_error=ignore_errors if did_error else False,
-            retry_attempts=retry_attempt,
-            max_retries=retries,
-        )
+    host_results.record_op_health(op_hash, health_summary)
 
     return return_status
 

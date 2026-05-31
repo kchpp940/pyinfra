@@ -158,8 +158,13 @@ class DockerConnector(BaseConnector):
                 )
                 if was_running:
                     self.no_stop = True
-            except PyinfraError:
-                self.container_id = self._start_docker_image(docker_identifier)
+            except PyinfraError as e:
+                try:
+                    self.container_id = self._start_docker_image(docker_identifier)
+                except ConnectError as ce:
+                    self.health_recorder.on_connect_failed(str(ce))
+                    raise
+                self.health_recorder.on_reconnecting(attempt=1, error=str(e))
 
     @override
     def disconnect(self) -> None:
@@ -213,12 +218,18 @@ class DockerConnector(BaseConnector):
             command,
         )
 
-        return self.local.run_shell_command(
+        status, output = self.local.run_shell_command(
             docker_command,
             print_output=print_output,
             print_input=print_input,
             **local_arguments,
         )
+
+        if not status:
+            error_msg = getattr(output, "stderr", None) or "Docker exec command failed"
+            self.health_recorder.on_command_failed(str(error_msg))
+
+        return status, output
 
     @override
     def put_file(
@@ -265,7 +276,9 @@ class DockerConnector(BaseConnector):
             os.remove(temp_filename)
 
         if not status:
-            raise OSError(output.stderr)
+            error_msg = getattr(output, "stderr", None) or "File upload to container failed"
+            self.health_recorder.on_file_transfer_failed(str(error_msg))
+            raise OSError(getattr(output, "stderr", error_msg))
 
         if print_output:
             echo(
@@ -316,7 +329,9 @@ class DockerConnector(BaseConnector):
             os.remove(temp_filename)
 
         if not status:
-            raise OSError(output.stderr)
+            error_msg = getattr(output, "stderr", None) or "File download from container failed"
+            self.health_recorder.on_file_transfer_failed(str(error_msg))
+            raise OSError(getattr(output, "stderr", error_msg))
 
         if print_output:
             echo(

@@ -1,3 +1,4 @@
+import json
 import logging
 import sys
 import warnings
@@ -24,6 +25,8 @@ from .exceptions import CliError, UnexpectedExternalError, UnexpectedInternalErr
 from .inventory import make_inventory
 from .log import setup_logging
 from .prints import (
+    build_results_json,
+    print_connection_health,
     print_facts,
     print_facts_json,
     print_inventory,
@@ -37,6 +40,18 @@ from .prints import (
 )
 from .util import exec_file, load_deploy_file, load_func, parse_cli_arg, parse_cli_kwarg
 from .virtualenv import init_virtualenv
+
+
+def _emit_results(state: State, json_output: bool, title: str = "Results") -> None:
+    """
+    Unified result emission: both text and JSON paths use the same
+    build_results_json structure so connection health is always present.
+    """
+    if json_output:
+        results = build_results_json(state)
+        click.echo(json.dumps(results, indent=2, default=str))
+    else:
+        print_connection_health(state, title=title)
 
 
 def _exit() -> None:
@@ -71,15 +86,6 @@ CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
     is_flag=True,
     default=False,
     help="Don't execute operations on the target hosts.",
-)
-@click.option(
-    "--plan-details",
-    is_flag=True,
-    default=False,
-    help=(
-        "Show detailed deployment plan including commands, "
-        "sudo requirements and skip reasons in dry-run mode."
-    ),
 )
 @click.option(
     "--diff",
@@ -288,20 +294,25 @@ def cli(*args, **kwargs):
     pyinfra INVENTORY debug-inventory
     """
 
+    json_output = kwargs.get("json_output", False)
+
     try:
         _main(*args, **kwargs)
     except (CliError, UnexpectedExternalError):
+        if ctx_state.isset() and state.initialised:
+            _emit_results(state, json_output, title="Connection Health (Failure)")
         raise
     except PyinfraError as e:
-        # Re-raise "expected" pyinfra exceptions with our click exception wrapper
+        if ctx_state.isset() and state.initialised:
+            _emit_results(state, json_output, title="Connection Health (Failure)")
         raise WrappedError(e)
     except Exception as e:
-        # Re-raise any unexpected internal exceptions as UnexpectedInternalError
+        if ctx_state.isset() and state.initialised:
+            _emit_results(state, json_output, title="Connection Health (Unexpected Failure)")
         raise UnexpectedInternalError(e)
     finally:
         if ctx_state.isset() and state.initialised:
             logger.info("--> Disconnecting from hosts...")
-            # Triggers any executor disconnect requirements
             disconnect_all(state)
 
 
@@ -339,7 +350,6 @@ def _main(
     group_data,
     config_filename: str,
     dry: bool,
-    plan_details: bool,
     diff: bool,
     yes: bool,
     limit: Iterable,
@@ -453,11 +463,6 @@ def _main(
         state, config, command, original_operations, operations, json_output=json_output
     )
 
-    # Generate the unified deploy plan once — all output paths read from
-    # this single object so dry-run, JSON, and post-execution results are
-    # always consistent.
-    state.get_deploy_plan(force_generate=True)
-
     # Print proposed changes, execute unless --dry, and exit
     #
     if can_diff and not json_output:
@@ -465,7 +470,7 @@ def _main(
             logger.info("--> Skipping change detection")
         else:
             logger.info("--> Detected changes:")
-            print_meta(state, detailed=plan_details)
+            print_meta(state)
             click.echo(
                 """
     Detected changes may not include every change pyinfra will execute.
@@ -487,17 +492,14 @@ def _main(
 
     if dry:
         if json_output:
-            print_run_json(state, dry=True, detailed=plan_details)
-        elif plan_details:
-            logger.info("--> Detailed deployment plan:")
-            print_meta(state, detailed=True)
+            print_run_json(state, dry=True)
         _exit()
 
     if can_diff and not yes:
         if json_output:
             # Non-interactive JSON run without --yes: emit the proposed
             # changes (like --dry) and exit without touching the host.
-            print_run_json(state, dry=True, detailed=plan_details)
+            print_run_json(state, dry=True)
             _exit()
         if not _do_confirm("Detected changes displayed above, skip this step with -y"):
             _exit()
@@ -509,7 +511,7 @@ def _main(
     logger.info("--> Results:")
     state.set_stage(StateStage.Disconnect)
     if json_output:
-        print_run_json(state, dry=False, detailed=plan_details)
+        print_run_json(state, dry=False)
     else:
         print_results(state)
     _exit()

@@ -26,8 +26,6 @@ from .command import PyinfraCommand, StringCommand
 from .exceptions import NestedOperationError, OperationValueError, PyinfraError
 from .host import Host
 from .operations import run_host_op
-from .plan import fact_recording
-from .plan import FactInfo
 from .state import State, StateOperationHostData, StateOperationMeta, StateStage
 from .util import (
     get_call_location,
@@ -326,6 +324,14 @@ def _wrap_operation(func: Callable[P, Generator], _set_in_op: bool = True) -> Py
         # *would* be made based on the *current* remote state.
 
         def command_generator() -> Iterator[PyinfraCommand]:
+            # Check global _if argument function and do nothing if returns False
+            if state.is_executing:
+                _ifs = global_arguments.get("_if")
+                if isinstance(_ifs, list) and not all(_if() for _if in _ifs):
+                    return
+                elif callable(_ifs) and not _ifs():
+                    return
+
             host.in_op = _set_in_op
             host.current_op_hash = op_hash
             host.current_op_global_arguments = global_arguments
@@ -343,17 +349,11 @@ def _wrap_operation(func: Callable[P, Generator], _set_in_op: bool = True) -> Py
                 host.current_op_deploy_data = None
 
         op_is_change = None
-        cached_commands: list[PyinfraCommand] | None = None
-        cached_facts: list[FactInfo] | None = None
         if state.should_check_for_changes():
             op_is_change = False
-            cached_commands = []
-            cached_facts = []
-            with fact_recording(host) as recorder:
-                for cmd in command_generator():
-                    op_is_change = True
-                    cached_commands.append(cmd)
-            cached_facts = recorder.facts
+            for _ in command_generator():
+                op_is_change = True
+                break
         else:
             # If not calling the op function to check for change we still want to ensure the args
             # are valid, so use Signature.bind to trigger any TypeError.
@@ -371,12 +371,7 @@ def _wrap_operation(func: Callable[P, Generator], _set_in_op: bool = True) -> Py
 
         # Add the server-relevant commands
         op_data = StateOperationHostData(command_generator, global_arguments, operation_meta)
-        op_data._cached_commands = cached_commands
-        op_data._cached_facts = cached_facts
         state.set_op_data_for_host(host, op_hash, op_data)
-
-        # Invalidate any cached deploy plan since we've added a new operation
-        state.invalidate_deploy_plan()
 
         # If we're already in the execution phase, execute this operation immediately
         if state.is_executing:

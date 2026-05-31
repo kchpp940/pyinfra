@@ -23,12 +23,12 @@ from pyinfra.context import ctx_config
 from .connectors import get_execution_connector
 from .exceptions import ConnectError
 from .facts import FactBase, ShortFactBase, get_fact
+from .state import ConnectionHealthSummary
 from .util import memoize, sha1_hash
 
 if TYPE_CHECKING:
     from pyinfra.api.arguments import AllArguments
     from pyinfra.api.inventory import Inventory
-    from pyinfra.api.plan import FactRecorder
     from pyinfra.api.state import State
 
 
@@ -129,11 +129,6 @@ class Host:
     # Current context during operation execution
     executing_op_hash: str | None = None
     nested_executing_op_hash: str | None = None
-
-    # Fact dependency recorder — set by fact_recording() context manager
-    # during plan generation.  When not None, get_fact() records the
-    # dependency before delegating to the real lookup.
-    _fact_recorder: FactRecorder | None = None
 
     loop_position: list[int]
 
@@ -373,16 +368,7 @@ class Host:
     def get_fact(self, name_or_cls, *args, **kwargs):
         """
         Get a fact for this host, reading from the cache if present.
-
-        If a FactRecorder is attached (via the ``fact_recording()`` context
-        manager during plan generation), the fact dependency is recorded
-        before delegating to the real lookup.
         """
-        if self._fact_recorder is not None:
-            fact_name = getattr(name_or_cls, "name", None) or getattr(name_or_cls, "__name__", str(name_or_cls))
-            if not isinstance(fact_name, str):
-                fact_name = str(fact_name)
-            self._fact_recorder.record(fact_name, args, kwargs)
         return get_fact(self.state, self, name_or_cls, args=args, kwargs=kwargs)
 
     # Connector proxy
@@ -399,11 +385,15 @@ class Host:
 
         self._check_state()
         if not self.connected:
+            recorder = self.state.get_connection_recorder(self)
+            recorder.on_connecting()
             self.state.trigger_callbacks("host_before_connect", self)
 
             try:
                 self.connector.connect()
             except ConnectError as e:
+                recorder.on_connect_failed(e.args[0])
+
                 if show_errors:
                     log_message = f"{self.print_prefix}{format_text(e.args[0], 'red')}"
                     logger.error(log_message)
@@ -413,6 +403,7 @@ class Host:
                 if raise_exceptions:
                     raise
             else:
+                recorder.on_connected()
                 log_message = f"{self.print_prefix}{format_text('Connected', 'green')}"
                 if reason:
                     log_message = f"{log_message}{f' ({reason})'}"
@@ -426,17 +417,50 @@ class Host:
         Disconnect from the host using it's configured connector.
         """
         self._check_state()
+        recorder = self.state.get_connection_recorder(self)
 
-        # Disconnect is an optional function for connectors if needed
-        disconnect_func = getattr(self.connector, "disconnect", None)
-        if disconnect_func:
-            disconnect_func()
+        try:
+            # Disconnect is an optional function for connectors if needed
+            disconnect_func = getattr(self.connector, "disconnect", None)
+            if disconnect_func:
+                disconnect_func()
 
-        # TODO: consider whether this should be here!
-        remove_any_sudo_askpass_file(self)
+            # TODO: consider whether this should be here!
+            remove_any_sudo_askpass_file(self)
+        except Exception as e:
+            recorder.on_disconnect_failed(str(e))
+            raise
 
+        recorder.on_disconnected()
         self.state.trigger_callbacks("host_disconnect", self)
         self.connected = False
+
+    def reconnect(self, max_retries: int = 3, retry_delay: float = 1.0) -> bool:
+        """
+        Reconnect to the host, with retry logic.
+        """
+        from time import sleep
+
+        recorder = self.state.get_connection_recorder(self)
+        retry_count = 0
+        while retry_count < max_retries:
+            retry_count += 1
+            recorder.on_reconnecting(attempt=retry_count)
+
+            # Force reconnection by resetting the connected flag
+            self.connected = False
+            try:
+                self.connect(raise_exceptions=True)
+                return True
+            except ConnectError:
+                if retry_count < max_retries:
+                    sleep(retry_delay)
+                    continue
+                return False
+        return False
+
+    def get_connection_health_summary(self) -> ConnectionHealthSummary:
+        return self.state.get_connection_health_summary(self)
 
     def run_shell_command(self, *args, **kwargs) -> tuple[bool, CommandOutput]:
         """
