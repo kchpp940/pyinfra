@@ -16,6 +16,7 @@ from .util import (
     CommandOutput,
     execute_command_with_sudo_retry,
     make_unix_command_for_host,
+    remove_any_sudo_askpass_file,
     run_local_process,
 )
 
@@ -37,6 +38,10 @@ class LocalConnector(BaseConnector):
     """
 
     handles_execution = True
+
+    @override
+    def disconnect(self) -> None:
+        remove_any_sudo_askpass_file(self.host)
 
     @override
     @staticmethod

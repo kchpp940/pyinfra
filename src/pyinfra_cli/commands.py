@@ -5,32 +5,32 @@ import json
 from pyinfra.api.facts import FactBase
 
 from .exceptions import CliError
-from .util import parse_cli_arg, parse_cli_kwarg, try_import_module_attribute
+from .util import parse_cli_arg, try_import_module_attribute
 
 
 def get_func_and_args(commands):
     operation_name = commands[0]
 
-    op, _ = try_import_module_attribute(operation_name, prefix="pyinfra.operations")
+    op = try_import_module_attribute(operation_name, prefix="pyinfra.operations")
 
+    # Parse the arguments
     operation_args = commands[1:]
 
     if len(operation_args) == 1:
+        # Check if we're JSON (in which case we expect a list of two items:
+        # a list of args and a dict of kwargs).
         try:
-            json_args, json_kwargs = json.loads(operation_args[0])
-            return op, (json_args or (), json_kwargs or {})
+            args, kwargs = json.loads(operation_args[0])
+            return op, (args or (), kwargs or {})
         except ValueError:
             pass
 
-    args: list = []
-    kwargs: dict = {}
+    args = [parse_cli_arg(arg) for arg in operation_args if "=" not in arg]
 
-    for arg in operation_args:
-        kv = parse_cli_kwarg(arg, strict=True)
-        if kv is not None:
-            kwargs[kv[0]] = parse_cli_arg(kv[1])
-        else:
-            args.append(arg)
+    kwargs = {
+        key: parse_cli_arg(value)
+        for key, value in [arg.split("=", 1) for arg in operation_args if "=" in arg]
+    }
 
     return op, (args, kwargs)
 
@@ -41,12 +41,12 @@ def get_facts_and_args(commands):
     current_fact = None
 
     for command in commands:
-        kv = parse_cli_kwarg(command, strict=True)
-        if kv is not None:
+        if "=" in command:
             if not current_fact:
                 raise CliError(f"Invalid fact commands: `{commands}`")
 
-            current_fact[2][kv[0]] = parse_cli_arg(kv[1])
+            key, value = command.split("=", 1)
+            current_fact[2][key] = parse_cli_arg(value)
             continue
 
         if current_fact:
@@ -56,7 +56,7 @@ def get_facts_and_args(commands):
         if "." not in command:
             raise CliError(f"Invalid fact: `{command}`, should be in the format `module.cls`")
 
-        fact_cls, _ = try_import_module_attribute(command, prefix="pyinfra.facts")
+        fact_cls = try_import_module_attribute(command, prefix="pyinfra.facts")
         assert fact_cls is not None
         current_fact = (fact_cls, (), {})
 

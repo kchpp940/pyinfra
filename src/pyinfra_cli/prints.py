@@ -61,17 +61,17 @@ def _host_to_dict(host: Host) -> dict:
     """
     Serialise a host for ``debug-inventory --json``.
 
-    ``data`` is the fully merged data dict that the host actually uses at
-    runtime (the same result as ``HostData.__getattr__`` would produce for
-    each key).  By calling ``host.data.dict()`` directly we guarantee the
-    debug output reflects the real priority order (override > host > group
-    > global > deploy) rather than depending on ``json_encode`` to do the
-    right thing later.
+    ``data`` is the host's inventory data passed through as-is. It is
+    dumped by ``print_json`` (with ``json_encode`` as the fallback
+    encoder), so any value that is neither natively JSON-serialisable nor
+    handled by ``json_encode`` (arbitrary Python objects, etc.) will raise
+    when the payload is written. Keep inventory data JSON-friendly when
+    you intend to consume this output.
     """
     return {
         "name": host.name,
         "groups": list(host.groups),
-        "data": host.data.dict(),
+        "data": host.data,
     }
 
 
@@ -248,7 +248,7 @@ def print_inventory(state: State):
         click.echo(host.print_prefix, err=True)
         click.echo(f"--> Groups: {', '.join(host.groups)}", err=True)
         click.echo("--> Data:", err=True)
-        click.echo(jsonify(host.data.dict(), indent=4, default=json_encode), err=True)
+        click.echo(jsonify(host.data, indent=4, default=json_encode), err=True)
 
 
 def print_facts(facts):

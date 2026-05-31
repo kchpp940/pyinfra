@@ -27,6 +27,7 @@ from .util import (
     execute_command_with_sudo_retry,
     make_unix_command_for_host,
     read_output_buffers,
+    remove_any_sudo_askpass_file,
     run_local_process,
     write_stdin,
 )
@@ -293,6 +294,7 @@ class SSHConnector(BaseConnector):
 
     @override
     def disconnect(self) -> None:
+        remove_any_sudo_askpass_file(self.host)
         self.get_file_transfer_connection.cache.clear()
 
     def _retry_paramiko_agent_keys(

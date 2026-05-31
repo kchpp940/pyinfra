@@ -241,10 +241,13 @@ def write_stdin(stdin, buffer):
 ASKPASS_PATH_KEYS = ("sudo_askpass_path", "su_askpass_path")
 
 
+@dataclass
+class AskpassCacheEntry:
+    temp_dir: str
+    path: str
+
+
 def _iter_askpass_cache_keys(host) -> list[str]:
-    # Cache keys are either the bare base ("sudo_askpass_path") or the base
-    # joined with the resolved temp_dir ("sudo_askpass_path__/tmp"). Match
-    # both so cleanup covers every askpass file ever generated for the host.
     return [
         cache_key
         for cache_key in list(host.connector_data.keys())
@@ -253,26 +256,28 @@ def _iter_askpass_cache_keys(host) -> list[str]:
     ]
 
 
+def _cleanup_old_askpass_entry(host: Host, key: str, entry: AskpassCacheEntry) -> None:
+    try:
+        host.run_shell_command(StringCommand("rm", "-f", QuoteString(entry.path)))
+    except Exception as e:
+        logger.debug("Could not remove old askpass file %s: %s", entry.path, e)
+
+
 def remove_any_sudo_askpass_file(host) -> None:
-    # Best-effort cleanup: this is called from host.disconnect(), and the
-    # connection may already be broken (e.g. after `server.reboot`). Swallow
-    # any errors from the remote ``rm`` and still clear the local state so a
-    # reconnect will regenerate a fresh askpass file.
     for cache_key in _iter_askpass_cache_keys(host):
-        path = host.connector_data.get(cache_key)
-        if not path:
+        entry = host.connector_data.get(cache_key)
+        if not entry:
             continue
+        path = entry.path if isinstance(entry, AskpassCacheEntry) else entry
         try:
             host.run_shell_command(StringCommand("rm", "-f", QuoteString(path)))
         except Exception as e:
             logger.debug("Could not remove askpass file %s: %s", path, e)
+            continue
         host.connector_data[cache_key] = None
 
 
 def clear_askpass_cache(host) -> None:
-    # Drop every cached askpass path without touching the remote, used after
-    # ``server.reboot`` where the previous connection (and therefore any
-    # askpass scripts under its temp dir) is gone.
     for cache_key in _iter_askpass_cache_keys(host):
         host.connector_data[cache_key] = None
 
@@ -318,18 +323,14 @@ def _ensure_su_askpass_set_for_host(host: Host, temp_dir: str | None = None) -> 
 def _ensure_askpass_set_for_host(
     host: Host, key: str, env_var: str, temp_dir: str | None = None
 ) -> str:
-    # Operation-level _temp_dir (if any) overrides the host-level/global
-    # temp directory resolution so `server.shell(..., _temp_dir=X)` places
-    # the askpass script under X rather than /tmp. Encoding the resolved
-    # temp_dir in the cache key gives every (host, temp_dir) pair its own
-    # entry, so switching dirs across calls just misses the cache instead
-    # of needing an explicit invalidation step.
     effective_temp_dir = temp_dir or host.get_temp_dir_config()
-    cache_key = f"{key}__{effective_temp_dir}"
 
-    cached = host.connector_data.get(cache_key)
-    if cached:
-        return cached
+    cached = host.connector_data.get(key)
+    if isinstance(cached, AskpassCacheEntry):
+        if cached.temp_dir == effective_temp_dir:
+            return cached.path
+        _cleanup_old_askpass_entry(host, key, cached)
+        host.connector_data[key] = None
 
     ok, output = host.run_shell_command(ASKPASS_COMMAND.format(effective_temp_dir, env_var))
 
@@ -342,7 +343,7 @@ def _ensure_askpass_set_for_host(
         )
 
     path = output.stdout_lines[0]
-    host.connector_data[cache_key] = path
+    host.connector_data[key] = AskpassCacheEntry(temp_dir=effective_temp_dir, path=path)
     return path
 
 

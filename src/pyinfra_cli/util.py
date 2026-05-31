@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from datetime import datetime
 from importlib import import_module
 from importlib.util import find_spec
@@ -131,36 +130,25 @@ def json_encode(obj):
     raise TypeError(f"Cannot serialize: {type(obj)} ({obj})")
 
 
-_CLI_KWARG_RE = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_-]*)=(.*)$", re.DOTALL)
-
-
-def parse_cli_kwarg(arg: str, *, strict: bool = False) -> tuple[str, str] | None:
-    m = _CLI_KWARG_RE.match(arg)
-    if m is not None:
-        key, value = m.group(1), m.group(2)
-        if strict and not key.isidentifier():
-            raise CliError(
-                f"Invalid kwarg key: `{key}`. Operation and fact parameter keys must be "
-                "valid Python identifiers (letters, digits, underscores; no hyphens). "
-                "Use underscores instead of hyphens.",
-            )
-        return key, value
-    return None
-
-
 def parse_cli_arg(arg):
     if isinstance(arg, list):
         return [parse_cli_arg(a) for a in arg]
 
-    if not isinstance(arg, str):
-        return arg
+    if arg.lower() == "false":
+        return False
 
-    stripped = arg.lstrip()
-    if stripped and stripped[0] in "{[":
-        try:
-            return json.loads(arg)
-        except ValueError:
-            pass
+    if arg.lower() == "true":
+        return True
+
+    try:
+        return int(arg)
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        return json.loads(arg)
+    except ValueError:
+        pass
 
     return arg
 
@@ -173,7 +161,7 @@ def try_import_module_attribute(path, prefix=None, raise_for_none=True):
         # And also a.module.name.function
         mod_path, attr_name = path.rsplit(".", 1)
     else:
-        return None, None
+        return None
 
     possible_modules = [mod_path]
     if prefix:
@@ -205,10 +193,10 @@ def try_import_module_attribute(path, prefix=None, raise_for_none=True):
         # candidates when the attribute is missing rather than short-circuiting.
         attr = getattr(candidate, attr_name, None)
         if attr is not None:
-            return attr, spec.origin
+            return attr
 
     if not raise_for_none:
-        return None, None
+        return
 
     if not any_module_found:
         raise CliError(f"No such module: {possible_modules[0]}")
