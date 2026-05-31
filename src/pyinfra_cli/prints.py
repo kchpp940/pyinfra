@@ -4,7 +4,6 @@ import json
 import platform
 import re
 import sys
-from collections import defaultdict
 from typing import TYPE_CHECKING
 from collections.abc import Callable, Iterator
 
@@ -12,13 +11,6 @@ import click
 
 from pyinfra import __version__, logger
 from pyinfra.api.host import Host
-from pyinfra.operations.util.packaging import (
-    PackageChange,
-    PackageChangeEntry,
-    build_package_change_plan_json,
-    build_package_change_plan_json_per_op,
-    format_package_change_plan,
-)
 
 from .util import json_encode
 
@@ -110,8 +102,6 @@ def print_state_operations_json(state: State) -> None:
 
 def build_plan_json(state: State) -> list[dict]:
     operations: list[dict] = []
-    per_op_pkg_changes = build_package_change_plan_json_per_op(state)
-
     for op_hash in state.get_op_order():
         hosts_in_op: list[str] = []
         hosts_maybe_in_op: list[str] = []
@@ -127,23 +117,16 @@ def build_plan_json(state: State) -> list[dict]:
                 hosts_in_op.append(host.name)
 
         meta = state.op_meta[op_hash]
-        op_entry: dict = {
-            "op_hash": op_hash,
-            "name": pretty_op_name(meta),
-            "names": sorted(meta.names),
-            "args": list(meta.args),
-            "hosts_with_change": sorted(hosts_in_op),
-            "hosts_with_conditional_change": sorted(hosts_maybe_in_op),
-        }
-
-        op_pkg_changes: dict[str, list[dict]] = {}
-        for host_name, host_ops in per_op_pkg_changes.items():
-            if op_hash in host_ops:
-                op_pkg_changes[host_name] = host_ops[op_hash]
-        if op_pkg_changes:
-            op_entry["package_changes"] = op_pkg_changes
-
-        operations.append(op_entry)
+        operations.append(
+            {
+                "op_hash": op_hash,
+                "name": pretty_op_name(meta),
+                "names": sorted(meta.names),
+                "args": list(meta.args),
+                "hosts_with_change": sorted(hosts_in_op),
+                "hosts_with_conditional_change": sorted(hosts_maybe_in_op),
+            }
+        )
     return operations
 
 
@@ -199,9 +182,6 @@ def build_results_json(state: State) -> dict:
 
 def print_run_json(state: State, dry: bool) -> None:
     payload: dict = {"plan": build_plan_json(state)}
-    pkg_changes = build_package_change_plan_json(state)
-    if pkg_changes:
-        payload["package_changes"] = pkg_changes
     if dry:
         payload["results"] = None
     else:
@@ -377,102 +357,6 @@ def pretty_op_name(op_meta):
         name = f"{name} ({', '.join(str(arg) for arg in op_meta.args)})"
 
     return name
-
-
-def print_package_change_plan(state: State) -> None:
-    verbose = state.verbosity >= 2
-    plan_text = format_package_change_plan(state, verbose=verbose)
-    if plan_text is None:
-        return
-
-    host_by_name = {host.name: host for host in state.inventory.iter_activated_hosts()}
-
-    if not verbose:
-        by_host_manager: dict[str, dict[str, list[PackageChangeEntry]]] = defaultdict(
-            lambda: defaultdict(list),
-        )
-        for entry in state.package_changes.values():
-            by_host_manager[entry.host_name][entry.manager].append(entry)
-
-        for h_name in sorted(by_host_manager.keys()):
-            host = host_by_name.get(h_name)
-            if host is None:
-                continue
-            for manager, entries in by_host_manager[h_name].items():
-                by_change: dict[PackageChange, list[str]] = defaultdict(list)
-                for entry in entries:
-                    display = (
-                        f"{entry.package_name} ({entry.version})"
-                        if entry.version
-                        else entry.package_name
-                    )
-                    by_change[entry.change].append(display)
-
-                host.log(f"Package change plan ({manager}):")
-                for change_type in [
-                    PackageChange.INSTALL,
-                    PackageChange.UPGRADE,
-                    PackageChange.SATISFIED,
-                    PackageChange.REMOVE,
-                    PackageChange.UNDETERMINED,
-                ]:
-                    items = by_change.get(change_type, [])
-                    if not items:
-                        continue
-                    label, symbol = {
-                        PackageChange.INSTALL: ("Install", "+"),
-                        PackageChange.UPGRADE: ("Upgrade", "^"),
-                        PackageChange.SATISFIED: ("Satisfied", "="),
-                        PackageChange.REMOVE: ("Remove", "-"),
-                        PackageChange.UNDETERMINED: ("Undetermined", "?"),
-                    }[change_type]
-                    host.log(f"  {symbol} {label}: {', '.join(items)}")
-    else:
-        by_host_op: dict[str, dict[str, list[PackageChangeEntry]]] = defaultdict(
-            lambda: defaultdict(list),
-        )
-        for entry in state.package_changes.values():
-            op_key = entry.op_hash or entry.op_name or "unknown"
-            by_host_op[entry.host_name][op_key].append(entry)
-
-        for h_name in sorted(by_host_op.keys()):
-            host = host_by_name.get(h_name)
-            if host is None:
-                continue
-            host.log("Package change plan (detailed):")
-            for op_key, entries in by_host_op[h_name].items():
-                op_name = entries[0].op_name or op_key
-                manager = entries[0].manager
-                by_change: dict[PackageChange, list[str]] = defaultdict(list)
-                for entry in entries:
-                    display = (
-                        f"{entry.package_name} ({entry.version})"
-                        if entry.version
-                        else entry.package_name
-                    )
-                    by_change[entry.change].append(display)
-
-                host.log(f"  [{op_name}] ({manager}):")
-                for change_type in [
-                    PackageChange.INSTALL,
-                    PackageChange.UPGRADE,
-                    PackageChange.SATISFIED,
-                    PackageChange.REMOVE,
-                    PackageChange.UNDETERMINED,
-                ]:
-                    items = by_change.get(change_type, [])
-                    if not items:
-                        continue
-                    label, symbol = {
-                        PackageChange.INSTALL: ("Install", "+"),
-                        PackageChange.UPGRADE: ("Upgrade", "^"),
-                        PackageChange.SATISFIED: ("Satisfied", "="),
-                        PackageChange.REMOVE: ("Remove", "-"),
-                        PackageChange.UNDETERMINED: ("Undetermined", "?"),
-                    }[change_type]
-                    host.log(f"    {symbol} {label}: {', '.join(items)}")
-
-    click.echo(err=True)
 
 
 def print_meta(state: State):

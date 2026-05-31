@@ -212,7 +212,6 @@ def packages(
         latest=latest,
         expand_package_fact=lambda package: host.get_fact(RpmPackageProvides, package=package),
         expand_match_any=True,
-        manager="dnf",
     )
 
 

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
-from enum import Enum
 from io import StringIO
 from typing import NamedTuple, cast
 from collections.abc import Callable
@@ -16,183 +14,6 @@ from pyinfra.api.command import QuoteString, StringCommand
 from pyinfra.facts.files import File
 from pyinfra.facts.rpm import RpmPackage
 from pyinfra.operations import files
-
-
-class PackageChange(Enum):
-    INSTALL = "install"
-    UPGRADE = "upgrade"
-    SATISFIED = "satisfied"
-    REMOVE = "remove"
-    UNDETERMINED = "undetermined"
-
-
-@dataclass
-class PackageChangeEntry:
-    host_name: str
-    manager: str
-    op_hash: str
-    op_name: str
-    package_name: str
-    change: PackageChange
-    version: str | None = None
-
-    @property
-    def dedup_key(self) -> tuple[str, str, str, str]:
-        return (self.host_name, self.manager, self.op_hash, self.package_name)
-
-
-CHANGE_LABELS: dict[PackageChange, tuple[str, str]] = {
-    PackageChange.INSTALL: ("Install", "+"),
-    PackageChange.UPGRADE: ("Upgrade", "^"),
-    PackageChange.SATISFIED: ("Satisfied", "="),
-    PackageChange.REMOVE: ("Remove", "-"),
-    PackageChange.UNDETERMINED: ("Undetermined", "?"),
-}
-
-CHANGE_ORDER: list[PackageChange] = [
-    PackageChange.INSTALL,
-    PackageChange.UPGRADE,
-    PackageChange.SATISFIED,
-    PackageChange.REMOVE,
-    PackageChange.UNDETERMINED,
-]
-
-
-def record_package_change(
-    host: Host,
-    manager: str,
-    name: str,
-    change: PackageChange,
-    version: str | None = None,
-) -> None:
-    op_hash = host.current_op_hash or ""
-    op_name = ""
-    if op_hash and hasattr(host.state, "op_meta") and op_hash in host.state.op_meta:
-        names = host.state.op_meta[op_hash].names
-        op_name = sorted(names)[0] if names else ""
-    entry = PackageChangeEntry(
-        host_name=host.name,
-        manager=manager,
-        op_hash=op_hash,
-        op_name=op_name,
-        package_name=name,
-        change=change,
-        version=version,
-    )
-    host.state.package_changes[entry.dedup_key] = entry
-
-
-def _entries_by_host_manager(
-    state: State,
-    host_name: str | None = None,
-) -> dict[str, dict[str, list[PackageChangeEntry]]]:
-    result: dict[str, dict[str, list[PackageChangeEntry]]] = defaultdict(
-        lambda: defaultdict(list),
-    )
-    for entry in state.package_changes.values():
-        if host_name is not None and entry.host_name != host_name:
-            continue
-        result[entry.host_name][entry.manager].append(entry)
-    return result
-
-
-def format_package_change_plan(
-    state: State,
-    host_name: str | None = None,
-    verbose: bool = False,
-) -> str | None:
-    if not state.package_changes:
-        return None
-
-    by_host_manager = _entries_by_host_manager(state, host_name)
-    target_hosts = [host_name] if host_name else sorted(by_host_manager.keys())
-
-    lines: list[str] = []
-    for h_name in target_hosts:
-        managers = by_host_manager.get(h_name)
-        if not managers:
-            continue
-
-        if not verbose:
-            for manager, entries in managers.items():
-                by_change: dict[PackageChange, list[str]] = defaultdict(list)
-                for entry in entries:
-                    display = (
-                        f"{entry.package_name} ({entry.version})"
-                        if entry.version
-                        else entry.package_name
-                    )
-                    by_change[entry.change].append(display)
-
-                lines.append(f"Package change plan ({manager}):")
-                for change_type in CHANGE_ORDER:
-                    items = by_change.get(change_type, [])
-                    if not items:
-                        continue
-                    label, symbol = CHANGE_LABELS[change_type]
-                    lines.append(f"  {symbol} {label}: {', '.join(items)}")
-        else:
-            by_op: dict[str, list[PackageChangeEntry]] = defaultdict(list)
-            for manager_entries in managers.values():
-                for entry in manager_entries:
-                    by_op[entry.op_hash or entry.op_name or "unknown"].append(entry)
-
-            for op_key, op_entries in by_op.items():
-                op_name = op_entries[0].op_name or op_key
-                manager = op_entries[0].manager
-                op_by_change: dict[PackageChange, list[str]] = defaultdict(list)
-                for entry in op_entries:
-                    display = (
-                        f"{entry.package_name} ({entry.version})"
-                        if entry.version
-                        else entry.package_name
-                    )
-                    op_by_change[entry.change].append(display)
-
-                lines.append(f"  [{op_name}] ({manager}):")
-                for change_type in CHANGE_ORDER:
-                    items = op_by_change.get(change_type, [])
-                    if not items:
-                        continue
-                    label, symbol = CHANGE_LABELS[change_type]
-                    lines.append(f"    {symbol} {label}: {', '.join(items)}")
-
-    return "\n".join(lines) if lines else None
-
-
-def build_package_change_plan_json(state: State) -> dict[str, list[dict]]:
-    by_host: dict[str, list[dict]] = defaultdict(list)
-    by_host_manager: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
-    for entry in state.package_changes.values():
-        by_host_manager[entry.host_name][entry.manager].append(
-            {
-                "change": entry.change.value,
-                "name": entry.package_name,
-                "version": entry.version,
-            }
-        )
-    for h_name, managers in by_host_manager.items():
-        for manager, entries in managers.items():
-            by_host[h_name].append({"manager": manager, "packages": entries})
-    return dict(by_host)
-
-
-def build_package_change_plan_json_per_op(state: State) -> dict[str, dict[str, list[dict]]]:
-    result: dict[str, dict[str, list[dict]]] = {}
-    for entry in state.package_changes.values():
-        host_ops = result.setdefault(entry.host_name, {})
-        op_key = entry.op_hash
-        op_list = host_ops.setdefault(op_key, [])
-        op_list.append(
-            {
-                "op_name": entry.op_name,
-                "manager": entry.manager,
-                "change": entry.change.value,
-                "name": entry.package_name,
-                "version": entry.version,
-            }
-        )
-    return result
 
 
 def default_inst_vers_format_fn(name: str, operator: str, version: str):
@@ -327,7 +148,6 @@ def ensure_packages(
     version_join: str | None = None,
     expand_package_fact: Callable[[str], list[str | list[str]]] | None = None,
     expand_match_any: bool = False,
-    manager: str | None = None,
 ):
     """
     Handles this common scenario:
@@ -350,8 +170,6 @@ def ensure_packages(
             ``<apt_pkg>=<version>``.  Not allowed if (pkg, ver, url) tuples are provided.
         expand_package_fact: fact returning packages providing a capability \
             (ie ``yum whatprovides``)
-        manager (str): package manager name; when provided package changes are \
-            accumulated on the host for unified output
     """
 
     if packages_to_ensure is None:
@@ -386,35 +204,10 @@ def ensure_packages(
             if not has_package:
                 diff_packages.append(package.inst_vers)
                 diff_expanded_packages[package.name] = expanded_packages
-                if manager:
-                    record_package_change(
-                        host, manager, package.name, PackageChange.INSTALL, package.version or None
-                    )
             else:
-                if not package.has_version:
+                # Present packages w/o version specified - for upgrade if latest
+                if not package.has_version:  # don't try to upgrade if a specific version requested
                     upgrade_packages.append(package.inst_vers)
-                    if manager:
-                        if latest:
-                            record_package_change(
-                                host,
-                                manager,
-                                package.name,
-                                PackageChange.UPGRADE,
-                                ",".join(current_packages.get(package.name, set())),
-                            )
-                        else:
-                            record_package_change(
-                                host,
-                                manager,
-                                package.name,
-                                PackageChange.UNDETERMINED,
-                                ",".join(current_packages.get(package.name, set())),
-                            )
-                else:
-                    if manager:
-                        record_package_change(
-                            host, manager, package.name, PackageChange.SATISFIED, package.version
-                        )
 
                 if not latest:
                     if (pkg := package.name) in current_packages:
@@ -430,11 +223,7 @@ def ensure_packages(
             if has_package:
                 diff_packages.append(package.inst_vers)
                 diff_expanded_packages[package.name] = expanded_packages
-                if manager:
-                    record_package_change(host, manager, package.name, PackageChange.REMOVE)
             else:
-                if manager:
-                    record_package_change(host, manager, package.name, PackageChange.SATISFIED)
                 host.noop(f"package {package.name} is not installed")
 
     if diff_packages:

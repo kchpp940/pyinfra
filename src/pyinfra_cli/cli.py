@@ -9,7 +9,7 @@ from os import chdir as os_chdir, environ, getcwd, path
 import click
 
 from pyinfra import __version__, logger, state
-from pyinfra.api import Config, State
+from pyinfra.api import Config, ConfigResolver, ConfigSource, State
 from pyinfra.api.connect import connect_all, disconnect_all
 from pyinfra.api.exceptions import NoGroupError, PyinfraError
 from pyinfra.api.facts import get_facts
@@ -29,14 +29,13 @@ from .prints import (
     print_inventory,
     print_inventory_json,
     print_meta,
-    print_package_change_plan,
     print_results,
     print_run_json,
     print_state_operations,
     print_state_operations_json,
     print_support_info,
 )
-from .util import exec_file, load_deploy_file, load_func, parse_cli_arg, parse_cli_kwarg
+from .util import load_deploy_file, load_func, parse_cli_arg, parse_cli_kwarg
 from .virtualenv import init_virtualenv
 
 
@@ -371,27 +370,63 @@ def _main(
     config = Config()
     ctx_config.set(config)
 
-    # Update Config & Override Data
+    # Update Config & Override Data using unified ConfigResolver
     #
-    config = _set_config(
-        config,
-        config_filename,
-        sudo,
-        sudo_user,
-        use_sudo_password,
-        use_sudo_login,
-        same_sudo_password,
-        su_user,
-        dzdo,
-        dzdo_user,
-        parallel,
-        shell_executable,
-        fail_percent,
-        yes,
-        diff,
-        retry,
-        retry_delay,
-    )
+    config_resolver = ConfigResolver(config)
+
+    cli_args: dict[str, tuple[object, str]] = {}
+
+    if sudo:
+        cli_args["SUDO"] = (True, "--sudo")
+        if sudo_user:
+            cli_args["SUDO_USER"] = (sudo_user, "--sudo-user")
+
+    if use_sudo_password:
+        cli_args["USE_SUDO_PASSWORD"] = (use_sudo_password, "--use-sudo-password")
+
+    if use_sudo_login:
+        cli_args["USE_SUDO_LOGIN"] = (True, "--use-sudo-login")
+
+    if su_user:
+        cli_args["SU_USER"] = (su_user, "--su-user")
+
+    if dzdo:
+        cli_args["DZDO"] = (True, "--dzdo")
+        if dzdo_user:
+            cli_args["DZDO_USER"] = (dzdo_user, "--dzdo-user")
+
+    if parallel:
+        cli_args["PARALLEL"] = (parallel, "--parallel")
+
+    if shell_executable:
+        cli_args["SHELL"] = (
+            None if shell_executable in ("None", "null") else shell_executable,
+            "--shell-executable",
+        )
+
+    if fail_percent is not None:
+        cli_args["FAIL_PERCENT"] = (fail_percent, "--fail-percent")
+
+    if diff:
+        cli_args["DIFF"] = (True, "--diff")
+
+    if retry is not None:
+        cli_args["RETRY"] = (retry, "--retry")
+
+    if retry_delay is not None:
+        cli_args["RETRY_DELAY"] = (retry_delay, "--retry-delay")
+
+    logger.info("--> Loading config...")
+    config = config_resolver.apply_all(config_filename, cli_args)
+
+    if same_sudo_password:
+        sudo_password = getpass("sudo password: ")
+        config._registry.record("SUDO_PASSWORD", sudo_password, ConfigSource.CLI_ARG, "--same-sudo-password")
+        config.SUDO_PASSWORD = sudo_password
+
+    if debug or debug_all:
+        config_resolver.print_debug_summary(logger)
+
     if ssh_password_prompt:
         ssh_password = getpass("SSH password: ")
 
@@ -451,7 +486,6 @@ def _main(
             logger.info("--> Skipping change detection")
         else:
             logger.info("--> Detected changes:")
-            print_package_change_plan(state)
             print_meta(state)
             click.echo(
                 """
@@ -606,8 +640,6 @@ def _validate_operations(operations, chdir):
 
 
 def _set_verbosity(state, verbosity):
-    state.verbosity = verbosity
-
     if verbosity > 0:
         state.print_fact_info = True
         state.print_noop_info = True
@@ -634,82 +666,6 @@ def _setup_state(verbosity, yes):
 
     state = _set_verbosity(state, verbosity)
     return state
-
-
-def _set_config(
-    config,
-    config_filename,
-    sudo,
-    sudo_user,
-    use_sudo_password,
-    use_sudo_login,
-    same_sudo_password,
-    su_user,
-    dzdo,
-    dzdo_user,
-    parallel,
-    shell_executable,
-    fail_percent,
-    yes,
-    diff,
-    retry,
-    retry_delay,
-):
-    logger.info("--> Loading config...")
-
-    # Load up any config.py from the filesystem
-    if state.cwd:
-        config_filename = path.join(state.cwd, config_filename)
-    if path.exists(config_filename):
-        exec_file(config_filename)
-
-    # Arg based config overrides
-    if sudo:
-        config.SUDO = True
-        if sudo_user:
-            config.SUDO_USER = sudo_user
-
-    if use_sudo_password:
-        config.USE_SUDO_PASSWORD = use_sudo_password
-
-    if use_sudo_login:
-        config.USE_SUDO_LOGIN = True
-
-    if same_sudo_password:
-        config.SUDO_PASSWORD = getpass("sudo password: ")
-
-    if su_user:
-        config.SU_USER = su_user
-
-    if dzdo:
-        config.DZDO = True
-        if dzdo_user:
-            config.DZDO_USER = dzdo_user
-
-    if parallel:
-        config.PARALLEL = parallel
-
-    if shell_executable:
-        config.SHELL = None if shell_executable in ("None", "null") else shell_executable
-
-    if fail_percent is not None:
-        config.FAIL_PERCENT = fail_percent
-
-    if diff:
-        config.DIFF = True
-
-    if retry is not None:
-        config.RETRY = retry
-
-    if retry_delay is not None:
-        config.RETRY_DELAY = retry_delay
-
-    # Lock the current config, this allows us to restore this version after
-    # executing deploy files that may alter them. This must happen after CLI
-    # args are applied so they persist across multiple deploy files.
-    config.lock_current_state()
-
-    return config
 
 
 def _set_override_data(

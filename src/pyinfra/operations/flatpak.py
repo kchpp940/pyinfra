@@ -7,7 +7,6 @@ from __future__ import annotations
 from pyinfra import host
 from pyinfra.api import operation
 from pyinfra.facts.flatpak import FlatpakPackages
-from pyinfra.operations.util.packaging import PackageChange, record_package_change
 
 
 @operation()
@@ -73,18 +72,20 @@ def packages(
         remote = remote.strip() + " "
 
     for package in packages:
+        # it's installed
         if package in flatpak_packages:
             if not present:
+                # we don't want it
                 remove_packages.append(package)
-                record_package_change(host, "flatpak", package, PackageChange.REMOVE)
-            else:
-                record_package_change(host, "flatpak", package, PackageChange.SATISFIED)
-        else:
+
+        # it's not installed
+        if package not in flatpak_packages:
+            # we want it
             if present:
                 install_packages.append(package)
-                record_package_change(host, "flatpak", package, PackageChange.INSTALL)
+
+            # we don't want it
             else:
-                record_package_change(host, "flatpak", package, PackageChange.SATISFIED)
                 host.noop(f"flatpak package {package} is not installed")
 
     if install_packages:

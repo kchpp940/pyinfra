@@ -205,5 +205,4 @@ def packages(
             uninstall_command=uninstall_command,
             upgrade_command=upgrade_command,
             latest=latest,
-            manager="pip",
         )

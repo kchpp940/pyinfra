@@ -63,5 +63,4 @@ def packages(packages: str | list[str] | None = None, present=True, pkg_path: st
         present,
         install_command=install_command,
         uninstall_command=uninstall_command,
-        manager="pkg",
     )

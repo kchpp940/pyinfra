@@ -7,7 +7,6 @@ from __future__ import annotations
 from pyinfra import host
 from pyinfra.api import operation
 from pyinfra.facts.snap import SnapPackage, SnapPackages
-from pyinfra.operations.util.packaging import PackageChange, record_package_change
 
 
 @operation()
@@ -81,25 +80,29 @@ def package(
     refresh_packages = []
 
     for package in packages:
+        # it's installed
         if package in snap_packages:
+            # we want the package
             if present:
                 pkg_info = host.get_fact(SnapPackage, package=package)
 
+                # the channel is different
                 if pkg_info and "channel" in pkg_info and channel != pkg_info["channel"]:
                     refresh_packages.append(package)
                     pkg_info["channel"] = channel
-                    record_package_change(host, "snap", package, PackageChange.UPGRADE)
-                else:
-                    record_package_change(host, "snap", package, PackageChange.SATISFIED)
+
             else:
+                # we don't want it
                 remove_packages.append(package)
-                record_package_change(host, "snap", package, PackageChange.REMOVE)
-        else:
+
+        # it's not installed
+        if package not in snap_packages:
+            # we want it
             if present:
                 install_packages.append(package)
-                record_package_change(host, "snap", package, PackageChange.INSTALL)
+
+            # we don't want it
             else:
-                record_package_change(host, "snap", package, PackageChange.SATISFIED)
                 host.noop(f"snap package {package} is not installed")
 
     install_cmd = ["snap", "install"]

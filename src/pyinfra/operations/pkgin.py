@@ -89,5 +89,4 @@ def packages(
         uninstall_command="pkgin -y remove",
         upgrade_command="pkgin -y upgrade",
         latest=latest,
-        manager="pkgin",
     )

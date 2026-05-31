@@ -176,8 +176,6 @@ class State:
     print_output: bool = False
     print_fact_output: bool = False
 
-    verbosity: int = 0
-
     # Used in CLI
     cwd: str | None = None  # base directory for locating files/templates/etc
     current_deploy_filename: str | None = None
@@ -274,12 +272,6 @@ class State:
         self.results: dict[Host, StateHostResults] = {
             host: StateHostResults() for host in inventory
         }
-
-        # Package change plan: keyed by (host_name, manager, op_hash, package_name)
-        # re-evaluation of the same key overwrites the entry
-        from pyinfra.operations.util.packaging import PackageChangeEntry
-
-        self.package_changes: dict[tuple[str, str, str, str], PackageChangeEntry] = {}
 
         # Assign state back references to inventory & config
         inventory.state = config.state = self
