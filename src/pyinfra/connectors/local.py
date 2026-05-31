@@ -82,35 +82,24 @@ class LocalConnector(BaseConnector):
             if print_input:
                 echo(f"{self.host.print_prefix}>>> {unix_command}", err=True)
 
-            try:
-                return run_local_process(
-                    actual_command,
-                    stdin=_stdin,
-                    timeout=_timeout,
-                    print_output=print_output,
-                    print_prefix=self.host.print_prefix,
-                )
-            except TimeoutError:
-                self.health_recorder.on_command_timeout(_timeout)
-                raise
-
-        try:
-            return_code, combined_output = execute_command_with_sudo_retry(
-                self.host,
-                arguments,
-                execute_command,
+            return run_local_process(
+                actual_command,
+                stdin=_stdin,
+                timeout=_timeout,
+                print_output=print_output,
+                print_prefix=self.host.print_prefix,
             )
-        except TimeoutError:
-            raise
+
+        return_code, combined_output = execute_command_with_sudo_retry(
+            self.host,
+            arguments,
+            execute_command,
+        )
 
         if _success_exit_codes:
             status = return_code in _success_exit_codes
         else:
             status = return_code == 0
-
-        if not status:
-            error_msg = getattr(combined_output, "stderr", None) or f"Command failed with exit code {return_code}"
-            self.health_recorder.on_command_failed(str(error_msg))
 
         return status, combined_output
 
@@ -154,9 +143,7 @@ class LocalConnector(BaseConnector):
             )
 
             if not status:
-                error_msg = getattr(output, "stderr", None) or "File copy failed"
-                self.health_recorder.on_file_transfer_failed(str(error_msg))
-                raise OSError(getattr(output, "stderr", error_msg))
+                raise OSError(output.stderr)
         finally:
             os.remove(temp_filename)
 
@@ -198,9 +185,7 @@ class LocalConnector(BaseConnector):
             )
 
             if not status:
-                error_msg = getattr(output, "stderr", None) or "File copy failed"
-                self.health_recorder.on_file_transfer_failed(str(error_msg))
-                raise OSError(getattr(output, "stderr", error_msg))
+                raise OSError(output.stderr)
 
             # Load our file or IO object and write it to the temporary file
             with open(temp_filename, "rb") as temp_f:

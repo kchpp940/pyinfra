@@ -190,4 +190,5 @@ def packages(
         upgrade_command=upgrade_command,
         version_join="=",
         latest=latest,
+        manager="zypper",
     )

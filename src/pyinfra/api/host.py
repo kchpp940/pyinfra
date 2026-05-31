@@ -23,7 +23,6 @@ from pyinfra.context import ctx_config
 from .connectors import get_execution_connector
 from .exceptions import ConnectError
 from .facts import FactBase, ShortFactBase, get_fact
-from .state import ConnectionHealthSummary
 from .util import memoize, sha1_hash
 
 if TYPE_CHECKING:
@@ -385,15 +384,11 @@ class Host:
 
         self._check_state()
         if not self.connected:
-            recorder = self.state.get_connection_recorder(self)
-            recorder.on_connecting()
             self.state.trigger_callbacks("host_before_connect", self)
 
             try:
                 self.connector.connect()
             except ConnectError as e:
-                recorder.on_connect_failed(e.args[0])
-
                 if show_errors:
                     log_message = f"{self.print_prefix}{format_text(e.args[0], 'red')}"
                     logger.error(log_message)
@@ -403,7 +398,6 @@ class Host:
                 if raise_exceptions:
                     raise
             else:
-                recorder.on_connected()
                 log_message = f"{self.print_prefix}{format_text('Connected', 'green')}"
                 if reason:
                     log_message = f"{log_message}{f' ({reason})'}"
@@ -417,50 +411,17 @@ class Host:
         Disconnect from the host using it's configured connector.
         """
         self._check_state()
-        recorder = self.state.get_connection_recorder(self)
 
-        try:
-            # Disconnect is an optional function for connectors if needed
-            disconnect_func = getattr(self.connector, "disconnect", None)
-            if disconnect_func:
-                disconnect_func()
+        # Disconnect is an optional function for connectors if needed
+        disconnect_func = getattr(self.connector, "disconnect", None)
+        if disconnect_func:
+            disconnect_func()
 
-            # TODO: consider whether this should be here!
-            remove_any_sudo_askpass_file(self)
-        except Exception as e:
-            recorder.on_disconnect_failed(str(e))
-            raise
+        # TODO: consider whether this should be here!
+        remove_any_sudo_askpass_file(self)
 
-        recorder.on_disconnected()
         self.state.trigger_callbacks("host_disconnect", self)
         self.connected = False
-
-    def reconnect(self, max_retries: int = 3, retry_delay: float = 1.0) -> bool:
-        """
-        Reconnect to the host, with retry logic.
-        """
-        from time import sleep
-
-        recorder = self.state.get_connection_recorder(self)
-        retry_count = 0
-        while retry_count < max_retries:
-            retry_count += 1
-            recorder.on_reconnecting(attempt=retry_count)
-
-            # Force reconnection by resetting the connected flag
-            self.connected = False
-            try:
-                self.connect(raise_exceptions=True)
-                return True
-            except ConnectError:
-                if retry_count < max_retries:
-                    sleep(retry_delay)
-                    continue
-                return False
-        return False
-
-    def get_connection_health_summary(self) -> ConnectionHealthSummary:
-        return self.state.get_connection_health_summary(self)
 
     def run_shell_command(self, *args, **kwargs) -> tuple[bool, CommandOutput]:
         """

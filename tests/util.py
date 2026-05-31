@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from inspect import getcallargs, getfullargspec
 from os import path
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from pyinfra.api import Config, Inventory
@@ -53,6 +54,7 @@ class FakeState:
     def __init__(self):
         self.inventory = Inventory(([], {}))
         self.config = Config()
+        self.package_changes: dict[tuple[str, str, str, str], Any] = {}
 
     def get_temp_filename(*args):
         return "_tempfile_"

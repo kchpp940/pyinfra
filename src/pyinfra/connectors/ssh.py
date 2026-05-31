@@ -222,33 +222,20 @@ class SSHConnector(BaseConnector):
             while True:
                 try:
                     return self._connect()
-                except (OSError, SSHException, gaierror, EOFError) as e:
+                except (OSError, SSHException, gaierror, EOFError):
                     if retries == 0:
                         raise
-
-                    self.health_recorder.on_reconnecting(
-                        attempt=1,
-                        error=str(e),
-                    )
-
                     retries -= 1
                     min_delay = self.data["ssh_connect_retry_min_delay"]
                     max_delay = self.data["ssh_connect_retry_max_delay"]
                     sleep(uniform(min_delay, max_delay))
-        except AuthenticationException as e:
-            self.health_recorder.on_connect_failed(str(e))
-            raise_connect_error(self.host, "Authentication error", e)
         except SSHException as e:
-            self.health_recorder.on_command_network_error(str(e))
             raise_connect_error(self.host, "SSH error", e)
         except gaierror as e:
-            self.health_recorder.on_command_network_error(str(e))
             raise_connect_error(self.host, "Could not resolve hostname", e)
         except OSError as e:
-            self.health_recorder.on_command_network_error(str(e))
             raise_connect_error(self.host, "Could not connect", e)
         except EOFError as e:
-            self.health_recorder.on_command_network_error(str(e))
             raise_connect_error(self.host, "EOF error", e)
 
     def _connect(self) -> None:
@@ -417,31 +404,23 @@ class SSHConnector(BaseConnector):
 
             # Run it! Get stdout, stderr & the underlying channel
             assert self.client is not None
-            try:
-                stdin_buffer, stdout_buffer, stderr_buffer = self.client.exec_command(
-                    actual_command,
-                    get_pty=_get_pty,
-                )
-            except (SSHException, OSError, EOFError) as e:
-                self.health_recorder.on_command_network_error(f"Command execution failed: {e}")
-                raise
+            stdin_buffer, stdout_buffer, stderr_buffer = self.client.exec_command(
+                actual_command,
+                get_pty=_get_pty,
+            )
 
             # Write any stdin and then close it
             if _stdin:
                 write_stdin(_stdin, stdin_buffer)
             stdin_buffer.close()
 
-            try:
-                combined_output = read_output_buffers(
-                    stdout_buffer,
-                    stderr_buffer,
-                    timeout=_timeout,
-                    print_output=print_output,
-                    print_prefix=self.host.print_prefix,
-                )
-            except TimeoutError:
-                self.health_recorder.on_command_timeout(_timeout)
-                raise
+            combined_output = read_output_buffers(
+                stdout_buffer,
+                stderr_buffer,
+                timeout=_timeout,
+                print_output=print_output,
+                print_prefix=self.host.print_prefix,
+            )
 
             logger.debug("Waiting for exit status...")
             exit_status = stdout_buffer.channel.recv_exit_status()
@@ -449,23 +428,16 @@ class SSHConnector(BaseConnector):
 
             return exit_status, combined_output
 
-        try:
-            return_code, combined_output = execute_command_with_sudo_retry(
-                self.host,
-                arguments,
-                execute_command,
-            )
-        except (TimeoutError, SSHException, OSError, EOFError):
-            raise
+        return_code, combined_output = execute_command_with_sudo_retry(
+            self.host,
+            arguments,
+            execute_command,
+        )
 
         if _success_exit_codes:
             status = return_code in _success_exit_codes
         else:
             status = return_code == 0
-
-        if not status:
-            error_msg = getattr(combined_output, "stderr", None) or f"Command failed with exit code {return_code}"
-            self.health_recorder.on_command_failed(str(error_msg))
 
         return status, combined_output
 
@@ -578,16 +550,9 @@ class SSHConnector(BaseConnector):
                     sftp.putfo(file_io, remote_location)
                 return
             except OSError as e:
+                logger.warning(f"Failed to upload file, retrying: {e}")
                 attempts += 1
                 last_e = e
-                if attempts < 3:
-                    logger.warning(f"Failed to upload file, retrying ({attempts}/3): {e}")
-                    self.health_recorder.on_file_transfer_retrying(attempt=attempts, error=str(e))
-                else:
-                    self.health_recorder.on_file_transfer_failed(
-                        f"File upload failed after {attempts} attempts: {e}",
-                        retry_count=attempts,
-                    )
 
         if last_e is not None:
             raise last_e

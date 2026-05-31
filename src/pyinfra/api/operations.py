@@ -127,17 +127,7 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
                         host,
                         connector_arguments,
                     )
-                except TimeoutError as e:
-                    state.get_connection_recorder(host).on_command_timeout(
-                        timeout=None,
-                        retry_count=retry_attempt,
-                    )
-                    log_host_command_error(host, e, timeout=timeout)
-                except (OSError, SSHException) as e:
-                    state.get_connection_recorder(host).on_command_os_error(
-                        str(e),
-                        retry_count=retry_attempt,
-                    )
+                except (TimeoutError, OSError, SSHException) as e:
                     log_host_command_error(host, e, timeout=timeout)
                 all_output_lines.extend(output_lines)
                 # If we failed and have not already printed the stderr, print it
@@ -147,17 +137,7 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
             else:
                 try:
                     status = command.execute(state, host, connector_arguments)
-                except TimeoutError as e:
-                    state.get_connection_recorder(host).on_command_timeout(
-                        timeout=None,
-                        retry_count=retry_attempt,
-                    )
-                    log_host_command_error(host, e, timeout=timeout)
-                except (OSError, SSHException) as e:
-                    state.get_connection_recorder(host).on_command_os_error(
-                        str(e),
-                        retry_count=retry_attempt,
-                    )
+                except (TimeoutError, OSError, SSHException) as e:
                     log_host_command_error(host, e, timeout=timeout)
 
             # Break the loop to trigger a failure
@@ -200,19 +180,10 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
 
         if should_retry:
             retry_attempt += 1
-            recorder = state.get_connection_recorder(host)
-            health_summary = recorder.summary
-            stage_info = f" (stage: {health_summary['last_failure_stage']})" if health_summary['last_failure_stage'] else ""
-
-            recorder.on_operation_retrying(
-                attempt=retry_attempt,
-                error=health_summary['last_error'],
-            )
-
             state.trigger_callbacks("operation_host_retry", host, op_hash, retry_attempt, retries)
             op_name = ", ".join(state.get_op_meta(op_hash).names) or "Operation"
             host.log_styled(
-                f"Retrying {op_name} (attempt {retry_attempt}/{retries}){stage_info} after {retry_delay}s...",
+                f"Retrying {op_name} (attempt {retry_attempt}/{retries}) after {retry_delay}s...",
                 fg="yellow",
                 log_func=logger.info,
             )
@@ -224,7 +195,6 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
     # Handle results
     op_success = return_status = not did_error
     host_results = state.get_results_for_host(host)
-    health_summary = state.get_connection_recorder(host).summary
 
     if did_error is False:
         host_results.ops += 1
@@ -234,20 +204,8 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         if retry_attempt > 0:
             _status_text = f"{_status_text} on retry {retry_attempt}"
 
-        _health_info = ""
-        if health_summary['total_retry_count'] > 0 or health_summary['last_failure_stage']:
-            _health_parts: list[str] = []
-            if health_summary['total_retry_count'] > 0:
-                _health_parts.append(f"retries: {health_summary['total_retry_count']}")
-            if health_summary['last_failure_stage']:
-                _health_parts.append(f"stage: {health_summary['last_failure_stage']}")
-            if health_summary['last_error']:
-                _health_parts.append(f"last error: {health_summary['last_error'][:80]}")
-            if _health_parts:
-                _health_info = " ({})".format(", ".join(_health_parts))
-
         _log_status = format_text(_status_text, "green" if executed_commands > 0 else "cyan")
-        logger.info(f"{host.print_prefix}{_log_status}{_health_info}")
+        logger.info(f"{host.print_prefix}{_log_status}")
 
         state.trigger_callbacks("operation_host_success", host, op_hash, retry_attempt)
     else:
@@ -260,17 +218,10 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
             host_results.partial_ops += 1
 
         _command_description = f"executed {executed_commands} commands"
-        _health_info = ""
-        if retry_attempt > 0 or health_summary['total_retry_count'] > 0:
-            total_retries = max(retry_attempt, health_summary['total_retry_count'])
-            _health_info = f" (failed after {total_retries} retries"
-            if health_summary['last_failure_stage']:
-                _health_info += f", stage: {health_summary['last_failure_stage']}"
-            if health_summary['last_error']:
-                _health_info += f", error: {health_summary['last_error'][:100]}"
-            _health_info += ")"
-
-        _command_description += _health_info
+        if retry_attempt > 0:
+            _command_description = (
+                f"{_command_description} (failed after {retry_attempt}/{retries} retries)"
+            )
 
         log_error_or_warning(host, ignore_errors, _command_description, continue_on_error)
 
@@ -289,8 +240,6 @@ def _run_host_op(state: State, host: Host, op_hash: str) -> bool:
         retry_attempts=retry_attempt,
         max_retries=retries,
     )
-
-    host_results.record_op_health(op_hash, health_summary)
 
     return return_status
 

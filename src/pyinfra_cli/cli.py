@@ -1,4 +1,3 @@
-import json
 import logging
 import sys
 import warnings
@@ -25,13 +24,12 @@ from .exceptions import CliError, UnexpectedExternalError, UnexpectedInternalErr
 from .inventory import make_inventory
 from .log import setup_logging
 from .prints import (
-    build_results_json,
-    print_connection_health,
     print_facts,
     print_facts_json,
     print_inventory,
     print_inventory_json,
     print_meta,
+    print_package_change_plan,
     print_results,
     print_run_json,
     print_state_operations,
@@ -40,18 +38,6 @@ from .prints import (
 )
 from .util import exec_file, load_deploy_file, load_func, parse_cli_arg, parse_cli_kwarg
 from .virtualenv import init_virtualenv
-
-
-def _emit_results(state: State, json_output: bool, title: str = "Results") -> None:
-    """
-    Unified result emission: both text and JSON paths use the same
-    build_results_json structure so connection health is always present.
-    """
-    if json_output:
-        results = build_results_json(state)
-        click.echo(json.dumps(results, indent=2, default=str))
-    else:
-        print_connection_health(state, title=title)
 
 
 def _exit() -> None:
@@ -294,25 +280,20 @@ def cli(*args, **kwargs):
     pyinfra INVENTORY debug-inventory
     """
 
-    json_output = kwargs.get("json_output", False)
-
     try:
         _main(*args, **kwargs)
     except (CliError, UnexpectedExternalError):
-        if ctx_state.isset() and state.initialised:
-            _emit_results(state, json_output, title="Connection Health (Failure)")
         raise
     except PyinfraError as e:
-        if ctx_state.isset() and state.initialised:
-            _emit_results(state, json_output, title="Connection Health (Failure)")
+        # Re-raise "expected" pyinfra exceptions with our click exception wrapper
         raise WrappedError(e)
     except Exception as e:
-        if ctx_state.isset() and state.initialised:
-            _emit_results(state, json_output, title="Connection Health (Unexpected Failure)")
+        # Re-raise any unexpected internal exceptions as UnexpectedInternalError
         raise UnexpectedInternalError(e)
     finally:
         if ctx_state.isset() and state.initialised:
             logger.info("--> Disconnecting from hosts...")
+            # Triggers any executor disconnect requirements
             disconnect_all(state)
 
 
@@ -470,6 +451,7 @@ def _main(
             logger.info("--> Skipping change detection")
         else:
             logger.info("--> Detected changes:")
+            print_package_change_plan(state)
             print_meta(state)
             click.echo(
                 """
@@ -624,6 +606,8 @@ def _validate_operations(operations, chdir):
 
 
 def _set_verbosity(state, verbosity):
+    state.verbosity = verbosity
+
     if verbosity > 0:
         state.print_fact_info = True
         state.print_noop_info = True

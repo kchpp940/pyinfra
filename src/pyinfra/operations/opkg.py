@@ -89,4 +89,5 @@ def packages(
         upgrade_command="opkg upgrade",
         uninstall_command="opkg remove",
         latest=latest,
+        manager="opkg",
     )

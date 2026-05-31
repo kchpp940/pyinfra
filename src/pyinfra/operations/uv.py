@@ -99,6 +99,7 @@ def packages(
             uninstall_command=uninstall_command,
             upgrade_command=upgrade_command,
             latest=latest,
+            manager="uv",
         )
 
     if (not requirements) and (not packages):
@@ -147,6 +148,7 @@ def pythons(
                 present,
                 install_command=install_command,
                 uninstall_command=uninstall_command,
+                manager="uv/python",
             )
     else:
         host.noop("no Python versions requested to be (un)installed")
@@ -203,6 +205,7 @@ def tools(
                 uninstall_command=uninstall_command,
                 upgrade_command=upgrade_command,
                 latest=latest,
+                manager="uv/tool",
             )
     else:
         host.noop("no tools requested to be (un)installed")

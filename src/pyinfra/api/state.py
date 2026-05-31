@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime
-from enum import IntEnum, StrEnum
+from dataclasses import dataclass
+from enum import IntEnum
 from graphlib import CycleError, TopologicalSorter
 from multiprocessing import cpu_count
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING
 from collections.abc import Callable, Iterator
 
 from gevent.pool import Pool
@@ -103,233 +102,6 @@ class StateStage(IntEnum):
     Disconnect = 5
 
 
-class ConnectionStatus(StrEnum):
-    CONNECTING = "connecting"
-    CONNECTED = "connected"
-    DISCONNECTED = "disconnected"
-    RECONNECTING = "reconnecting"
-    FAILED = "failed"
-    COMMAND_FAILED = "command_failed"
-
-
-class ConnectionFailureStage(StrEnum):
-    AUTHENTICATION = "authentication"
-    NETWORK = "network"
-    TEMP_DIR = "temp_dir"
-    REMOTE_COMMAND = "remote_command"
-    CONNECT = "connect"
-    DISCONNECT = "disconnect"
-    FILE_TRANSFER = "file_transfer"
-    UNKNOWN = "unknown"
-
-
-class ConnectionHealthSummary(TypedDict):
-    current_status: str
-    total_retry_count: int
-    last_error: str | None
-    last_failure_stage: str | None
-    total_entries: int
-
-
-@dataclass
-class ConnectionStatusEntry:
-    timestamp: datetime
-    status: ConnectionStatus
-    stage: ConnectionFailureStage | None = None
-    error_message: str | None = None
-    retry_count: int = 0
-
-
-@dataclass
-class ConnectionHealthStatus:
-    entries: list[ConnectionStatusEntry] = field(default_factory=list)
-    current_status: ConnectionStatus = ConnectionStatus.DISCONNECTED
-    total_retry_count: int = 0
-    last_error: str | None = None
-    last_failure_stage: ConnectionFailureStage | None = None
-
-    def _add_entry(
-        self,
-        status: ConnectionStatus,
-        stage: ConnectionFailureStage | None = None,
-        error_message: str | None = None,
-        retry_count: int = 0,
-    ) -> None:
-        self.entries.append(
-            ConnectionStatusEntry(
-                timestamp=datetime.now(),
-                status=status,
-                stage=stage,
-                error_message=error_message,
-                retry_count=retry_count,
-            )
-        )
-        self.current_status = status
-        if status in (ConnectionStatus.FAILED, ConnectionStatus.COMMAND_FAILED):
-            self.last_error = error_message
-            self.last_failure_stage = stage
-        if retry_count > 0:
-            self.total_retry_count += retry_count
-
-    def get_summary(self) -> ConnectionHealthSummary:
-        return ConnectionHealthSummary(
-            current_status=self.current_status.value,
-            total_retry_count=self.total_retry_count,
-            last_error=self.last_error,
-            last_failure_stage=self.last_failure_stage.value if self.last_failure_stage else None,
-            total_entries=len(self.entries),
-        )
-
-
-class ConnectionHealthRecorder:
-    """
-    Unified lifecycle recorder for connection health status.
-
-    Connectors and the execution engine call typed lifecycle methods
-    (on_connecting, on_connect_failed, …) instead of manually assembling
-    status / stage / error tuples.  This guarantees consistent field
-    usage across all connectors.
-    """
-
-    def __init__(self, health: ConnectionHealthStatus) -> None:
-        self._health = health
-
-    @property
-    def summary(self) -> ConnectionHealthSummary:
-        return self._health.get_summary()
-
-    @staticmethod
-    def _classify_connect_error(error: str) -> ConnectionFailureStage:
-        lower = error.lower()
-        if "auth" in lower:
-            return ConnectionFailureStage.AUTHENTICATION
-        if "could not resolve" in lower or "could not connect" in lower:
-            return ConnectionFailureStage.NETWORK
-        return ConnectionFailureStage.CONNECT
-
-    @staticmethod
-    def _classify_os_error(error: str) -> ConnectionFailureStage:
-        lower = error.lower()
-        if "no such file or directory" in lower:
-            return ConnectionFailureStage.TEMP_DIR
-        return ConnectionFailureStage.NETWORK
-
-    # ---- connect lifecycle ----
-
-    def on_connecting(self) -> None:
-        self._health._add_entry(
-            ConnectionStatus.CONNECTING,
-            stage=ConnectionFailureStage.CONNECT,
-        )
-
-    def on_connected(self) -> None:
-        self._health._add_entry(
-            ConnectionStatus.CONNECTED,
-            stage=ConnectionFailureStage.CONNECT,
-        )
-
-    def on_connect_failed(self, error: str) -> None:
-        stage = self._classify_connect_error(error)
-        self._health._add_entry(
-            ConnectionStatus.FAILED,
-            stage=stage,
-            error_message=error,
-        )
-
-    # ---- reconnect lifecycle ----
-
-    def on_reconnecting(self, attempt: int, error: str | None = None) -> None:
-        self._health._add_entry(
-            ConnectionStatus.RECONNECTING,
-            stage=ConnectionFailureStage.CONNECT,
-            error_message=error,
-            retry_count=attempt,
-        )
-
-    # ---- disconnect lifecycle ----
-
-    def on_disconnected(self) -> None:
-        self._health._add_entry(
-            ConnectionStatus.DISCONNECTED,
-            stage=ConnectionFailureStage.DISCONNECT,
-        )
-
-    def on_disconnect_failed(self, error: str) -> None:
-        self._health._add_entry(
-            ConnectionStatus.FAILED,
-            stage=ConnectionFailureStage.DISCONNECT,
-            error_message=error,
-        )
-
-    # ---- command lifecycle ----
-
-    def on_command_failed(
-        self,
-        error: str,
-        stage: ConnectionFailureStage = ConnectionFailureStage.REMOTE_COMMAND,
-        retry_count: int = 0,
-    ) -> None:
-        self._health._add_entry(
-            ConnectionStatus.COMMAND_FAILED,
-            stage=stage,
-            error_message=error,
-            retry_count=retry_count,
-        )
-
-    def on_command_timeout(self, timeout: int | float | None, retry_count: int = 0) -> None:
-        self._health._add_entry(
-            ConnectionStatus.COMMAND_FAILED,
-            stage=ConnectionFailureStage.REMOTE_COMMAND,
-            error_message=f"Command timed out after {timeout}s",
-            retry_count=retry_count,
-        )
-
-    def on_command_network_error(self, error: str, retry_count: int = 0) -> None:
-        self._health._add_entry(
-            ConnectionStatus.COMMAND_FAILED,
-            stage=ConnectionFailureStage.NETWORK,
-            error_message=error,
-            retry_count=retry_count,
-        )
-
-    def on_command_os_error(self, error: str, retry_count: int = 0) -> None:
-        stage = self._classify_os_error(error)
-        self._health._add_entry(
-            ConnectionStatus.COMMAND_FAILED,
-            stage=stage,
-            error_message=error,
-            retry_count=retry_count,
-        )
-
-    # ---- file transfer lifecycle ----
-
-    def on_file_transfer_retrying(self, attempt: int, error: str) -> None:
-        self._health._add_entry(
-            ConnectionStatus.RECONNECTING,
-            stage=ConnectionFailureStage.FILE_TRANSFER,
-            error_message=error,
-            retry_count=attempt,
-        )
-
-    def on_file_transfer_failed(self, error: str, retry_count: int = 0) -> None:
-        self._health._add_entry(
-            ConnectionStatus.COMMAND_FAILED,
-            stage=ConnectionFailureStage.FILE_TRANSFER,
-            error_message=error,
-            retry_count=retry_count,
-        )
-
-    # ---- operation retry lifecycle ----
-
-    def on_operation_retrying(self, attempt: int, error: str | None = None) -> None:
-        self._health._add_entry(
-            ConnectionStatus.RECONNECTING,
-            stage=ConnectionFailureStage.REMOTE_COMMAND,
-            error_message=error or "Retrying operation",
-            retry_count=attempt,
-        )
-
-
 class StateOperationMeta:
     names: set[str]
     args: list[str]
@@ -362,48 +134,11 @@ class StateHostMeta:
 
 
 class StateHostResults:
-    def __init__(self, host: Host | None = None) -> None:
-        self.host = host
-        self.ops = 0
-        self.success_ops = 0
-        self.error_ops = 0
-        self.ignored_error_ops = 0
-        self.partial_ops = 0
-        self.op_health: dict[str, ConnectionHealthSummary] = {}
-
-    def record_op_health(self, op_hash: str, health: ConnectionHealthSummary) -> None:
-        self.op_health[op_hash] = health
-
-    def get_op_health(self, op_hash: str) -> ConnectionHealthSummary | None:
-        return self.op_health.get(op_hash)
-
-    @property
-    def connection_health(self) -> ConnectionHealthSummary:
-        """
-        Returns the connection health summary for the associated host.
-        """
-        if self.host is None:
-            return ConnectionHealthSummary(
-                current_status="unknown",
-                total_retry_count=0,
-                last_error=None,
-                last_failure_stage=None,
-                total_entries=0,
-            )
-        from pyinfra.context import ctx_state
-        state = ctx_state.get()
-        return state.get_connection_health_summary(self.host)
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "ops": self.ops,
-            "success_ops": self.success_ops,
-            "error_ops": self.error_ops,
-            "ignored_error_ops": self.ignored_error_ops,
-            "partial_ops": self.partial_ops,
-            "connection_health": dict(self.connection_health),
-            "op_health": {k: dict(v) for k, v in self.op_health.items()},
-        }
+    ops = 0
+    success_ops = 0
+    error_ops = 0
+    ignored_error_ops = 0
+    partial_ops = 0
 
 
 class State:
@@ -440,6 +175,8 @@ class State:
     print_fact_input: bool = False
     print_output: bool = False
     print_fact_output: bool = False
+
+    verbosity: int = 0
 
     # Used in CLI
     cwd: str | None = None  # base directory for locating files/templates/etc
@@ -535,13 +272,14 @@ class State:
 
         # Results dict for each host
         self.results: dict[Host, StateHostResults] = {
-            host: StateHostResults(host) for host in inventory
+            host: StateHostResults() for host in inventory
         }
 
-        # Connection health status for each host
-        self.connection_health: dict[Host, ConnectionHealthStatus] = {
-            host: ConnectionHealthStatus() for host in inventory
-        }
+        # Package change plan: keyed by (host_name, manager, op_hash, package_name)
+        # re-evaluation of the same key overwrites the entry
+        from pyinfra.operations.util.packaging import PackageChangeEntry
+
+        self.package_changes: dict[tuple[str, str, str, str], PackageChangeEntry] = {}
 
         # Assign state back references to inventory & config
         inventory.state = config.state = self
@@ -698,19 +436,3 @@ class State:
         if not isinstance(limit_hosts, list):
             return True
         return host in limit_hosts
-
-    def get_connection_health(self, host: Host) -> ConnectionHealthStatus:
-        if host not in self.connection_health:
-            self.connection_health[host] = ConnectionHealthStatus()
-        return self.connection_health[host]
-
-    def get_connection_recorder(self, host: Host) -> ConnectionHealthRecorder:
-        return ConnectionHealthRecorder(self.get_connection_health(host))
-
-    def get_connection_health_summary(self, host: Host) -> ConnectionHealthSummary:
-        return self.get_connection_health(host).get_summary()
-
-    def get_all_connection_health_summaries(
-        self,
-    ) -> dict[Host, ConnectionHealthSummary]:
-        return {host: health.get_summary() for host, health in self.connection_health.items()}

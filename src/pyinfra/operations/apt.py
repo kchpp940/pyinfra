@@ -673,4 +673,5 @@ def packages(
         upgrade_command=noninteractive_apt(upgrade_command, force=force),
         version_join="=",
         latest=latest,
+        manager="apt",
     )

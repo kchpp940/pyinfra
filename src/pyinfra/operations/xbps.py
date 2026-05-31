@@ -75,4 +75,5 @@ def packages(
         present,
         install_command="xbps-install -y -u",
         uninstall_command="xbps-remove -y",
+        manager="xbps",
     )

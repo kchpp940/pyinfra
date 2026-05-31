@@ -45,6 +45,7 @@ def packages(packages: str | list[str] | None = None, present=True, latest=False
         upgrade_command="choco update -y",
         version_join=":",
         latest=latest,
+        manager="choco",
     )
 
 

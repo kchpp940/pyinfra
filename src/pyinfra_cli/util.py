@@ -153,23 +153,6 @@ def parse_cli_arg(arg):
     return arg
 
 
-def parse_cli_kwarg(arg: str) -> tuple[str, str] | None:
-    if "=" not in arg:
-        return None
-
-    key, _, value = arg.partition("=")
-    key = key.strip()
-
-    if not key:
-        return None
-
-    import re
-    if not re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", key):
-        return None
-
-    return key, value
-
-
 def try_import_module_attribute(path, prefix=None, raise_for_none=True):
     if ":" in path:
         # Allow a.module.name:function syntax

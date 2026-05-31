@@ -4,6 +4,7 @@ import json
 import platform
 import re
 import sys
+from collections import defaultdict
 from typing import TYPE_CHECKING
 from collections.abc import Callable, Iterator
 
@@ -11,6 +12,13 @@ import click
 
 from pyinfra import __version__, logger
 from pyinfra.api.host import Host
+from pyinfra.operations.util.packaging import (
+    PackageChange,
+    PackageChangeEntry,
+    build_package_change_plan_json,
+    build_package_change_plan_json_per_op,
+    format_package_change_plan,
+)
 
 from .util import json_encode
 
@@ -102,6 +110,8 @@ def print_state_operations_json(state: State) -> None:
 
 def build_plan_json(state: State) -> list[dict]:
     operations: list[dict] = []
+    per_op_pkg_changes = build_package_change_plan_json_per_op(state)
+
     for op_hash in state.get_op_order():
         hosts_in_op: list[str] = []
         hosts_maybe_in_op: list[str] = []
@@ -117,16 +127,23 @@ def build_plan_json(state: State) -> list[dict]:
                 hosts_in_op.append(host.name)
 
         meta = state.op_meta[op_hash]
-        operations.append(
-            {
-                "op_hash": op_hash,
-                "name": pretty_op_name(meta),
-                "names": sorted(meta.names),
-                "args": list(meta.args),
-                "hosts_with_change": sorted(hosts_in_op),
-                "hosts_with_conditional_change": sorted(hosts_maybe_in_op),
-            }
-        )
+        op_entry: dict = {
+            "op_hash": op_hash,
+            "name": pretty_op_name(meta),
+            "names": sorted(meta.names),
+            "args": list(meta.args),
+            "hosts_with_change": sorted(hosts_in_op),
+            "hosts_with_conditional_change": sorted(hosts_maybe_in_op),
+        }
+
+        op_pkg_changes: dict[str, list[dict]] = {}
+        for host_name, host_ops in per_op_pkg_changes.items():
+            if op_hash in host_ops:
+                op_pkg_changes[host_name] = host_ops[op_hash]
+        if op_pkg_changes:
+            op_entry["package_changes"] = op_pkg_changes
+
+        operations.append(op_entry)
     return operations
 
 
@@ -140,7 +157,6 @@ def build_results_json(state: State) -> dict:
         error: list[str] = []
         no_change: list[str] = []
 
-        per_host_results: dict[str, dict] = {}
         for host in state.inventory.iter_activated_hosts():
             if op_hash not in state.ops[host]:
                 continue
@@ -148,22 +164,12 @@ def build_results_json(state: State) -> dict:
             hosts_in_op += 1
             op_meta = state.ops[host][op_hash].operation_meta
             if op_meta.did_succeed(_raise_if_not_complete=False):
-                host_entry: dict[str, object] = {
-                    "status": "success" if op_meta.did_change() else "no_change",
-                }
                 if op_meta.did_change():
                     success.append(host.name)
                 else:
                     no_change.append(host.name)
             else:
-                host_entry = {"status": "error"}
                 error.append(host.name)
-
-            op_health = state.get_results_for_host(host).get_op_health(op_hash)
-            if op_health is not None:
-                host_entry["connection_health"] = dict(op_health)
-
-            per_host_results[host.name] = host_entry
 
         meta = state.op_meta[op_hash]
         operations.append(
@@ -176,7 +182,6 @@ def build_results_json(state: State) -> dict:
                 "success": sorted(success),
                 "error": sorted(error),
                 "no_change": sorted(no_change),
-                "per_host": per_host_results,
             }
         )
 
@@ -185,28 +190,18 @@ def build_results_json(state: State) -> dict:
         totals["error"] += len(error)
         totals["no_change"] += len(no_change)
 
-    host_results: dict[str, dict] = {}
-    for host in state.inventory.iter_activated_hosts():
-        results = state.get_results_for_host(host)
-        host_results[host.name] = {
-            "ops": results.ops,
-            "success_ops": results.success_ops,
-            "error_ops": results.error_ops,
-            "ignored_error_ops": results.ignored_error_ops,
-            "partial_ops": results.partial_ops,
-            "connection_health": dict(results.connection_health),
-        }
-
     return {
         "operations": operations,
         "totals": totals,
         "failed_hosts": sorted(host.name for host in state.failed_hosts),
-        "hosts": host_results,
     }
 
 
 def print_run_json(state: State, dry: bool) -> None:
     payload: dict = {"plan": build_plan_json(state)}
+    pkg_changes = build_package_change_plan_json(state)
+    if pkg_changes:
+        payload["package_changes"] = pkg_changes
     if dry:
         payload["results"] = None
     else:
@@ -384,6 +379,102 @@ def pretty_op_name(op_meta):
     return name
 
 
+def print_package_change_plan(state: State) -> None:
+    verbose = state.verbosity >= 2
+    plan_text = format_package_change_plan(state, verbose=verbose)
+    if plan_text is None:
+        return
+
+    host_by_name = {host.name: host for host in state.inventory.iter_activated_hosts()}
+
+    if not verbose:
+        by_host_manager: dict[str, dict[str, list[PackageChangeEntry]]] = defaultdict(
+            lambda: defaultdict(list),
+        )
+        for entry in state.package_changes.values():
+            by_host_manager[entry.host_name][entry.manager].append(entry)
+
+        for h_name in sorted(by_host_manager.keys()):
+            host = host_by_name.get(h_name)
+            if host is None:
+                continue
+            for manager, entries in by_host_manager[h_name].items():
+                by_change: dict[PackageChange, list[str]] = defaultdict(list)
+                for entry in entries:
+                    display = (
+                        f"{entry.package_name} ({entry.version})"
+                        if entry.version
+                        else entry.package_name
+                    )
+                    by_change[entry.change].append(display)
+
+                host.log(f"Package change plan ({manager}):")
+                for change_type in [
+                    PackageChange.INSTALL,
+                    PackageChange.UPGRADE,
+                    PackageChange.SATISFIED,
+                    PackageChange.REMOVE,
+                    PackageChange.UNDETERMINED,
+                ]:
+                    items = by_change.get(change_type, [])
+                    if not items:
+                        continue
+                    label, symbol = {
+                        PackageChange.INSTALL: ("Install", "+"),
+                        PackageChange.UPGRADE: ("Upgrade", "^"),
+                        PackageChange.SATISFIED: ("Satisfied", "="),
+                        PackageChange.REMOVE: ("Remove", "-"),
+                        PackageChange.UNDETERMINED: ("Undetermined", "?"),
+                    }[change_type]
+                    host.log(f"  {symbol} {label}: {', '.join(items)}")
+    else:
+        by_host_op: dict[str, dict[str, list[PackageChangeEntry]]] = defaultdict(
+            lambda: defaultdict(list),
+        )
+        for entry in state.package_changes.values():
+            op_key = entry.op_hash or entry.op_name or "unknown"
+            by_host_op[entry.host_name][op_key].append(entry)
+
+        for h_name in sorted(by_host_op.keys()):
+            host = host_by_name.get(h_name)
+            if host is None:
+                continue
+            host.log("Package change plan (detailed):")
+            for op_key, entries in by_host_op[h_name].items():
+                op_name = entries[0].op_name or op_key
+                manager = entries[0].manager
+                by_change: dict[PackageChange, list[str]] = defaultdict(list)
+                for entry in entries:
+                    display = (
+                        f"{entry.package_name} ({entry.version})"
+                        if entry.version
+                        else entry.package_name
+                    )
+                    by_change[entry.change].append(display)
+
+                host.log(f"  [{op_name}] ({manager}):")
+                for change_type in [
+                    PackageChange.INSTALL,
+                    PackageChange.UPGRADE,
+                    PackageChange.SATISFIED,
+                    PackageChange.REMOVE,
+                    PackageChange.UNDETERMINED,
+                ]:
+                    items = by_change.get(change_type, [])
+                    if not items:
+                        continue
+                    label, symbol = {
+                        PackageChange.INSTALL: ("Install", "+"),
+                        PackageChange.UPGRADE: ("Upgrade", "^"),
+                        PackageChange.SATISFIED: ("Satisfied", "="),
+                        PackageChange.REMOVE: ("Remove", "-"),
+                        PackageChange.UNDETERMINED: ("Undetermined", "?"),
+                    }[change_type]
+                    host.log(f"    {symbol} {label}: {', '.join(items)}")
+
+    click.echo(err=True)
+
+
 def print_meta(state: State):
     rows: list[tuple[Callable, list[str] | str]] = [
         (logger.info, ["Operation", "Change", "Conditional Change"]),
@@ -484,63 +575,3 @@ def print_results(state: State):
     rows.append((logger.info, totals_row))
 
     print_rows(rows)
-
-    print_connection_health(state)
-
-
-def print_connection_health(state: State, title: str = "Connection Health Summary") -> None:
-    """
-    Print connection health status for all hosts.
-    This function is reusable and can be called on normal completion or failure.
-    """
-    host_health_list = [
-        (host, state.get_connection_health_summary(host))
-        for host in state.inventory.iter_activated_hosts()
-    ]
-
-    click.echo(err=True)
-    click.echo(
-        click.style(f"--> {title}:", bold=True),
-        err=True,
-    )
-    click.echo(err=True)
-
-    health_rows: list[tuple[Callable, list[str] | str]] = [
-        (logger.info, ["Host", "Status", "Retries", "Ops", "Success", "Errors", "Last Failure Stage", "Last Error"]),
-    ]
-
-    for host, health in sorted(host_health_list, key=lambda x: x[0].name):
-        results = state.get_results_for_host(host)
-        has_error = health['last_error'] is not None or results.error_ops > 0
-        has_retries = health['total_retry_count'] > 0
-
-        if has_error:
-            status_color = 'red'
-        elif has_retries:
-            status_color = 'yellow'
-        else:
-            status_color = 'green'
-
-        status = click.style(health['current_status'], fg=status_color)
-        stage = health['last_failure_stage'] or "-"
-        error = truncate(health['last_error'] or "-", 80)
-        if health['last_error']:
-            error = click.style(error, fg='red')
-
-        health_rows.append(
-            (
-                logger.info,
-                [
-                    host.name,
-                    status,
-                    str(health['total_retry_count']),
-                    str(results.ops),
-                    str(results.success_ops),
-                    str(results.error_ops),
-                    stage,
-                    error,
-                ],
-            )
-        )
-
-    print_rows(health_rows)

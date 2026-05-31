@@ -14,7 +14,6 @@ from collections.abc import Iterable, Iterator
 from typing_extensions import TypedDict, Unpack
 
 from pyinfra.api.exceptions import ConnectorDataTypeError
-from pyinfra.api.state import ConnectionHealthRecorder
 from pyinfra.api.util import raise_if_bad_type
 
 if TYPE_CHECKING:
@@ -78,10 +77,6 @@ class BaseConnector(abc.ABC):
         self.state = state
         self.host = host
         self.data = host_to_connector_data(self.data_cls, self.data_meta, host.data)
-
-    @property
-    def health_recorder(self) -> ConnectionHealthRecorder:
-        return self.state.get_connection_recorder(self.host)
 
     @staticmethod
     @abc.abstractmethod

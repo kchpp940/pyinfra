@@ -12,7 +12,6 @@ from pyinfra.api.exceptions import ConnectError, InventoryError, PyinfraError
 from pyinfra.api.util import get_file_io, memoize
 from pyinfra.progress import progress_spinner
 
-
 from .base import BaseConnector
 from .local import LocalConnector
 from .util import extract_control_arguments, make_unix_command_for_host
@@ -70,9 +69,7 @@ class ChrootConnector(BaseConnector):
                     splitlines=True,
                 )
         except PyinfraError as e:
-            error_msg = e.args[0]
-            self.health_recorder.on_connect_failed(error_msg)
-            raise ConnectError(error_msg)
+            raise ConnectError(e.args[0])
 
         self.host.connector_data["chroot_directory"] = chroot_directory
 
@@ -101,18 +98,12 @@ class ChrootConnector(BaseConnector):
             command,
         )
 
-        status, output = self.local.run_shell_command(
+        return self.local.run_shell_command(
             chroot_command,
             print_output=print_output,
             print_input=print_input,
             **local_arguments,
         )
-
-        if not status:
-            error_msg = getattr(output, "stderr", None) or "Chroot command failed"
-            self.health_recorder.on_command_failed(str(error_msg))
-
-        return status, output
 
     @override
     def put_file(
@@ -153,9 +144,7 @@ class ChrootConnector(BaseConnector):
             os.remove(temp_filename)
 
         if not status:
-            error_msg = getattr(output, "stderr", None) or "File upload to chroot failed"
-            self.health_recorder.on_file_transfer_failed(str(error_msg))
-            raise OSError(getattr(output, "stderr", error_msg))
+            raise OSError(output.stderr)
 
         if print_output:
             echo(
@@ -207,9 +196,7 @@ class ChrootConnector(BaseConnector):
             os.remove(temp_filename)
 
         if not status:
-            error_msg = getattr(output, "stderr", None) or "File download from chroot failed"
-            self.health_recorder.on_file_transfer_failed(str(error_msg))
-            raise OSError(getattr(output, "stderr", error_msg))
+            raise OSError(output.stderr)
 
         if print_output:
             echo(

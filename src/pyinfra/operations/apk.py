@@ -96,4 +96,5 @@ def packages(
         upgrade_command="apk upgrade",
         version_join="=",
         latest=latest,
+        manager="apk",
     )

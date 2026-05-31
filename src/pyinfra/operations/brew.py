@@ -93,6 +93,7 @@ def packages(
         upgrade_command="brew upgrade",
         version_join="@",
         latest=latest,
+        manager="brew",
     )
 
 
@@ -155,6 +156,7 @@ def casks(
         upgrade_command="brew {}upgrade{}".format(*args),
         version_join="@",
         latest=latest,
+        manager="brew/cask",
     )
 
 
