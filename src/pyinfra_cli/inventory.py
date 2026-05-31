@@ -192,18 +192,15 @@ def make_inventory(
         or (override_data is not None and "ssh_hostname" in override_data)
     )
     if not is_path_or_host_list_or_connector:
-        # Next, try loading the inventory from a python function. This happens before checking for a
-        # single-host inventory, so that your command does not stop working because somebody
-        # registered the domain `my.module.name`.
-        inventory_func = try_import_module_attribute(inventory, raise_for_none=False)
+        inventory_func, module_file = try_import_module_attribute(inventory, raise_for_none=False)
+        inventory_src_dir = None
+        if module_file:
+            inventory_src_dir = path.abspath(path.dirname(module_file))
 
-        # If the inventory does not refer to a module, we finally check if it refers to a reachable
-        # host
         if inventory_func is None and _resolves_to_host(inventory):
             is_path_or_host_list_or_connector = True
 
     if is_path_or_host_list_or_connector:
-        # The inventory is either an inventory file or a (list of) hosts
         return make_inventory_from_files(inventory, override_data, cwd, group_data_directories)
     elif inventory_func is None:
         logger.warning(
@@ -212,15 +209,69 @@ def make_inventory(
         )
         return Inventory.empty()
     elif callable(inventory_func):
-        return make_inventory_from_func(inventory_func, override_data)
+        return make_inventory_from_func(
+            inventory_func, override_data, cwd, group_data_directories, inventory_src_dir
+        )
     else:
-        # The inventory is an iterable (list/tuple) of hosts from a module attribute
-        return make_inventory_from_iterable(inventory_func, override_data)
+        return make_inventory_from_iterable(
+            inventory_func, override_data, cwd, group_data_directories, inventory_src_dir
+        )
+
+
+def _build_group_data_folders(
+    cwd: str | None,
+    inventory_src_dir: str | None,
+    group_data_directories,
+) -> list[str]:
+    folders: list[str] = []
+    if cwd:
+        folders.append(path.join(cwd, "group_data"))
+    if inventory_src_dir and inventory_src_dir != cwd:
+        folders.append(path.join(inventory_src_dir, "group_data"))
+    if group_data_directories:
+        folders.extend(group_data_directories)
+    return folders
+
+
+def _load_group_data_from_directories(
+    possible_group_data_folders,
+    fake_inventory: Inventory | None = None,
+) -> dict[str, dict[str, Any]]:
+    group_data: dict[str, dict[str, Any]] = defaultdict(dict)
+
+    inventory_ctx = fake_inventory or Inventory(([], {}))
+    with ctx_inventory.use(inventory_ctx):
+        for folder in possible_group_data_folders:
+            for group_name, data in _get_group_data(folder).items():
+                group_data[group_name].update(data)
+                logger.debug("Adding data to group %s: %r", group_name, data)
+
+    return group_data
+
+
+def _merge_group_data_into_groups(
+    groups: dict[str, tuple[list[Any], dict]],
+    group_data: dict[str, dict[str, Any]],
+) -> None:
+    for name in list(groups.keys()):
+        hosts, data = groups[name]
+
+        if name in group_data:
+            group_data[name].update(data)
+            data = group_data.pop(name)
+
+        groups[name] = (hosts, data)
+
+    for name, data in group_data.items():
+        groups[name] = ([], data)
 
 
 def make_inventory_from_func(
     inventory_func: Callable[[], dict[str, list[HostType]]],
     override_data: dict[Any, Any] | None = None,
+    cwd: str | None = None,
+    group_data_directories=None,
+    inventory_src_dir: str | None = None,
 ):
     logger.warning("Loading inventory via import function is in alpha!")
 
@@ -265,6 +316,13 @@ def make_inventory_from_func(
 
         groups_with_data[key] = (hosts, data)
 
+    possible_group_data_folders = _build_group_data_folders(
+        cwd, inventory_src_dir, group_data_directories
+    )
+    if possible_group_data_folders:
+        group_data = _load_group_data_from_directories(possible_group_data_folders)
+        _merge_group_data_into_groups(groups_with_data, group_data)
+
     return Inventory(
         (list(combined_host_list), {}),
         override_data=override_data,
@@ -275,6 +333,9 @@ def make_inventory_from_func(
 def make_inventory_from_iterable(
     hosts: list[HostType],
     override_data: dict[Any, Any] | None = None,
+    cwd: str | None = None,
+    group_data_directories=None,
+    inventory_src_dir: str | None = None,
 ):
     """
     Builds a ``pyinfra.api.Inventory`` from an iterable of hosts loaded from a module attribute.
@@ -288,9 +349,21 @@ def make_inventory_from_iterable(
         if not isinstance(host, ALLOWED_HOST_TYPES):
             raise TypeError(f"Invalid host in inventory: {host}")
 
+    groups_with_data: dict[str, tuple[list[HostType], dict]] = {
+        "all": (list(hosts), {}),
+    }
+
+    possible_group_data_folders = _build_group_data_folders(
+        cwd, inventory_src_dir, group_data_directories
+    )
+    if possible_group_data_folders:
+        group_data = _load_group_data_from_directories(possible_group_data_folders)
+        _merge_group_data_into_groups(groups_with_data, group_data)
+
     return Inventory(
-        (list(hosts), {}),
+        groups_with_data.pop("all"),
         override_data=override_data,
+        **groups_with_data,
     )
 
 
@@ -362,41 +435,19 @@ def make_inventory_from_files(
     }
     fake_inventory = Inventory((all_hosts, all_data), **fake_groups)
 
-    possible_group_data_folders = []
-    if cwd:
-        possible_group_data_folders.append(path.join(cwd, "group_data"))
-    inventory_dirname = path.abspath(path.dirname(inventory_filename))
-    if inventory_dirname != cwd:
-        possible_group_data_folders.append(path.join(inventory_dirname, "group_data"))
+    inventory_src_dir = path.abspath(path.dirname(inventory_filename))
+    possible_group_data_folders = _build_group_data_folders(
+        cwd, inventory_src_dir, group_data_directories
+    )
 
-    if group_data_directories:
-        possible_group_data_folders.extend(group_data_directories)
+    group_data = _load_group_data_from_directories(
+        possible_group_data_folders,
+        fake_inventory=fake_inventory,
+    )
 
-    group_data: dict[str, dict[str, Any]] = defaultdict(dict)
+    groups_with_data: dict[str, tuple[list[Any], dict]] = {
+        name: group if isinstance(group, tuple) else (group, {}) for name, group in groups.items()
+    }
+    _merge_group_data_into_groups(groups_with_data, group_data)
 
-    with ctx_inventory.use(fake_inventory):
-        for folder in possible_group_data_folders:
-            for group_name, data in _get_group_data(folder).items():
-                group_data[group_name].update(data)
-                logger.debug("Adding data to group %s: %r", group_name, data)
-
-    # For each group load up any data
-    for name, hosts in groups.items():
-        data = {}
-
-        if isinstance(hosts, tuple):
-            hosts, data = hosts
-
-        if name in group_data:
-            data.update(group_data.pop(name))
-
-        # Attach to group object
-        groups[name] = (hosts, data)
-
-    # Loop back through any leftover group data and create an empty (for now)
-    # group - this is because inventory @connectors can attach arbitrary groups
-    # to hosts, so we need to support that.
-    for name, data in group_data.items():
-        groups[name] = ([], data)
-
-    return Inventory(groups.pop("all"), override_data=override_data, **groups)
+    return Inventory(groups_with_data.pop("all"), override_data=override_data, **groups_with_data)

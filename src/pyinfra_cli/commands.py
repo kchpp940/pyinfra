@@ -11,7 +11,7 @@ from .util import parse_cli_arg, parse_cli_kwarg, try_import_module_attribute
 def get_func_and_args(commands):
     operation_name = commands[0]
 
-    op = try_import_module_attribute(operation_name, prefix="pyinfra.operations")
+    op, _ = try_import_module_attribute(operation_name, prefix="pyinfra.operations")
 
     operation_args = commands[1:]
 
@@ -56,7 +56,7 @@ def get_facts_and_args(commands):
         if "." not in command:
             raise CliError(f"Invalid fact: `{command}`, should be in the format `module.cls`")
 
-        fact_cls = try_import_module_attribute(command, prefix="pyinfra.facts")
+        fact_cls, _ = try_import_module_attribute(command, prefix="pyinfra.facts")
         assert fact_cls is not None
         current_fact = (fact_cls, (), {})
 

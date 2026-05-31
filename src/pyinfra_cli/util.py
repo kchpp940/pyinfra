@@ -173,7 +173,7 @@ def try_import_module_attribute(path, prefix=None, raise_for_none=True):
         # And also a.module.name.function
         mod_path, attr_name = path.rsplit(".", 1)
     else:
-        return None
+        return None, None
 
     possible_modules = [mod_path]
     if prefix:
@@ -205,10 +205,10 @@ def try_import_module_attribute(path, prefix=None, raise_for_none=True):
         # candidates when the attribute is missing rather than short-circuiting.
         attr = getattr(candidate, attr_name, None)
         if attr is not None:
-            return attr
+            return attr, spec.origin
 
     if not raise_for_none:
-        return
+        return None, None
 
     if not any_module_found:
         raise CliError(f"No such module: {possible_modules[0]}")

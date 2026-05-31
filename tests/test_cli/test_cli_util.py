@@ -395,6 +395,6 @@ def test_try_import_module_attribute_falls_through_when_attr_missing(monkeypatch
 
     from pyinfra.facts.pip import Pip3Packages
 
-    result = try_import_module_attribute("pip.Pip3Packages", prefix="pyinfra.facts")
+    result, _ = try_import_module_attribute("pip.Pip3Packages", prefix="pyinfra.facts")
 
     assert result is Pip3Packages
