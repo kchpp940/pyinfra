@@ -1,0 +1,10 @@
+{
+    "args": [["Git"]],
+    "facts": {
+        "deb.DebPackages": {
+            "git": ["1:2.30.1-1"]
+        }
+    },
+    "commands": [],
+    "noop_description": "package Git is installed (1:2.30.1-1)"
+}

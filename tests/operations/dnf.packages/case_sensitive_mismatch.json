@@ -1,0 +1,14 @@
+{
+    "args": [["MyPackage"]],
+    "facts": {
+        "rpm.RpmPackages": {
+            "mypackage": ["1.0"]
+        },
+        "rpm.RpmPackageProvides": {
+            "package=MyPackage": null
+        }
+    },
+    "commands": [
+        "dnf install -y MyPackage"
+    ]
+}

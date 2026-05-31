@@ -7,7 +7,10 @@ from pyinfra.api import operation
 from pyinfra.facts.pipx import PipxEnvironment, PipxPackages
 from pyinfra.facts.server import Path
 
-from .util.packaging import PkgInfo, ensure_packages
+from .util.packaging import (
+    PYTHON_PACKAGE_PROFILE,
+    ensure_packages,
+)
 
 
 @operation()
@@ -51,27 +54,26 @@ def packages(
     uninstall_command = "pipx uninstall"
     upgrade_command = "pipx upgrade"
 
-    # PEP-0426 states that Python packages should be compared using lowercase, so lowercase the
-    # current packages.  PkgInfo.from_pep508 takes care of it for the package names
-    current_packages = {
-        pkg.lower(): version for pkg, version in host.get_fact(PipxPackages).items()
-    }
+    # Use Python package profile for PEP-503 name canonicalization and
+    # PEP-508 requirement parsing. Fact keys are normalized via the profile
+    # so that lookup, declaration, and command generation all use the
+    # same identity rules.
+    current_packages = PYTHON_PACKAGE_PROFILE.normalize_fact_keys(host.get_fact(PipxPackages))
     if isinstance(packages, str):
         packages = [packages]
 
     # pipx support only one package name at a time
     for package in packages:
-        if (pkg_info := PkgInfo.from_pep508(package)) is None:
-            continue  # from_pep508 logged a warning
         yield from ensure_packages(
             host,
-            [pkg_info],
+            [package],
             current_packages,
             present,
             install_command=install_command,
             uninstall_command=uninstall_command,
             upgrade_command=upgrade_command,
             latest=latest,
+            profile=PYTHON_PACKAGE_PROFILE,
         )
 
 

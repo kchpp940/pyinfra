@@ -7,7 +7,7 @@ from typing_extensions import Unpack, override
 
 from pyinfra import logger
 from pyinfra.api.output import echo
-from pyinfra.api.command import StringCommand
+from pyinfra.api.command import QuoteString, StringCommand
 from pyinfra.api.exceptions import InventoryError
 from pyinfra.api.util import get_file_io
 
@@ -121,15 +121,31 @@ class LocalConnector(BaseConnector):
             bool: Indicating success or failure
         """
 
-        # Load our file or IO object and copy it to the remote file
-        with get_file_io(filename_or_io) as file_io:
-            with open(remote_filename, "wb") as remote_f:
-                data = file_io.read()
+        _, temp_filename = mkstemp()
 
-                if isinstance(data, str):
-                    data = data.encode()
+        try:
+            # Load our file or IO object and write it to the temporary file
+            with get_file_io(filename_or_io) as file_io:
+                with open(temp_filename, "wb") as temp_f:
+                    data = file_io.read()
 
-                remote_f.write(data)
+                    if isinstance(data, str):
+                        data = data.encode()
+
+                    temp_f.write(data)
+
+            # Copy the file using `cp` such that we support sudo/su
+            status, output = self.run_shell_command(
+                StringCommand("cp", temp_filename, QuoteString(remote_filename)),
+                print_output=print_output,
+                print_input=print_input,
+                **arguments,
+            )
+
+            if not status:
+                raise OSError(output.stderr)
+        finally:
+            os.remove(temp_filename)
 
         if print_output:
             echo(
@@ -137,7 +153,7 @@ class LocalConnector(BaseConnector):
                 err=True,
             )
 
-        return True
+        return status
 
     @override
     def get_file(

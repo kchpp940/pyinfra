@@ -1,0 +1,7 @@
+{
+    "args": [["requests[security]"]],
+    "kwargs": {"present": true},
+    "facts": {"uv.UvPipPackages": {"requests": ["2.32.5"]}},
+    "commands": [],
+    "noop_description": "package requests is installed (2.32.5)"
+}

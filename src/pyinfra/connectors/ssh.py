@@ -572,61 +572,68 @@ class SSHConnector(BaseConnector):
         with sudo by uploading to a temporary directory then moving & chowning.
         """
 
-        _sudo = arguments.get("_sudo", False)
-        _su_user = arguments.get("_su_user", None)
+        noauth_arguments = arguments.copy()
 
-        if _sudo or _su_user:
+        _sudo = noauth_arguments.pop("_sudo", False)
+        _sudo_user = noauth_arguments.pop("_sudo_user", False)
+        _doas = noauth_arguments.pop("_doas", False)
+        _doas_user = noauth_arguments.pop("_doas_user", False)
+        _dzdo = noauth_arguments.pop("_dzdo", False)
+        _dzdo_user = noauth_arguments.pop("_dzdo_user", False)
+        _su_user = noauth_arguments.pop("_su_user", None)
+
+        # _chdir is the only one of the global arguments that could require _sudo to succeed
+        # and _sudo isn't present in arguments as removed above
+        noauth_arguments.pop("_chdir", False)
+
+        # sudo/su are a little more complicated, as you can only sftp with the SSH
+        # user connected, so upload to tmp and copy/chown w/sudo and/or su_user
+        if _sudo or _doas or _dzdo or _su_user:
             # Get temp file location
             temp_file = remote_temp_filename or self.host.get_temp_filename(remote_filename)
-
-            # Upload to temp location (no sudo)
             self._put_file(filename_or_io, temp_file)
 
-            try:
-                # Make sure our sudo/su user can access the file
-                other_user = _su_user or arguments.get("_sudo_user") or arguments.get("_doas_user") or arguments.get("_dzdo_user")
-                if other_user:
-                    noauth_arguments = {k: v for k, v in arguments.items() if k not in {"_sudo", "_sudo_user", "_doas", "_doas_user", "_dzdo", "_dzdo_user", "_su_user", "_chdir"}}
-                    status, output = self.run_shell_command(
-                        StringCommand("setfacl", "-m", f"u:{other_user}:r", temp_file),
-                        print_output=print_output,
-                        print_input=print_input,
-                        **noauth_arguments,
-                    )
-
-                    if status is False:
-                        logger.error(f"Error on handover to sudo/su user: {output.stderr}")
-                        return False
-
-                # Move the uploaded file to the correct location & remove temp
-                command = StringCommand("mv", "-f", temp_file, QuoteString(remote_filename))
-
+            # Make sure our sudo/su user can access the file
+            other_user = _su_user or _sudo_user or _doas_user or _dzdo_user
+            if other_user:
                 status, output = self.run_shell_command(
-                    command,
-                    print_output=print_output,
-                    print_input=print_input,
-                    **arguments,
-                )
-
-                if status is False:
-                    logger.error(f"File upload error: {output.stderr}")
-                    return False
-
-            finally:
-                # Ensure that, even if we encounter an error, we (attempt to) remove the
-                # temporary copy of the file.
-                noauth_arguments = {k: v for k, v in arguments.items() if k not in {"_sudo", "_sudo_user", "_doas", "_doas_user", "_dzdo", "_dzdo_user", "_su_user", "_chdir"}}
-                remove_status, output = self.run_shell_command(
-                    StringCommand("rm", "-f", temp_file),
+                    StringCommand("setfacl", "-m", f"u:{other_user}:r", temp_file),
                     print_output=print_output,
                     print_input=print_input,
                     **noauth_arguments,
                 )
 
-                if remove_status is False:
-                    logger.error(f"Unable to remove temp file: {output.stderr}")
+                if status is False:
+                    logger.error(f"Error on handover to sudo/su user: {output.stderr}")
                     return False
 
+            # Execute run_shell_command w/sudo, etc
+            command = StringCommand("cp", temp_file, QuoteString(remote_filename))
+
+            status, output = self.run_shell_command(
+                command,
+                print_output=print_output,
+                print_input=print_input,
+                **arguments,
+            )
+
+            if status is False:
+                logger.error(f"File upload error: {output.stderr}")
+                return False
+
+            # Delete the temporary file now that we've successfully copied it
+            status, output = self.run_shell_command(
+                StringCommand("rm", "-f", temp_file),
+                print_output=print_output,
+                print_input=print_input,
+                **noauth_arguments,
+            )
+
+            if status is False:
+                logger.error(f"Unable to remove temporary file: {output.stderr}")
+                return False
+
+        # No sudo and no su_user, so just upload it!
         else:
             self._put_file(filename_or_io, remote_filename)
 

@@ -1,0 +1,12 @@
+{
+    "args": [["requests[security]"]],
+    "facts": {
+        "pip.PipPackages": {
+            "pip=pip": {
+                "requests": ["2.28.0"]
+            }
+        }
+    },
+    "commands": [],
+    "noop_description": "package requests is installed (2.28.0)"
+}

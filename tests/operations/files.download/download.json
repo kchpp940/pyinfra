@@ -1,7 +1,5 @@
 {
-    "args": [
-        "http://myfile"
-    ],
+    "args": ["http://myfile"],
     "kwargs": {
         "dest": "/home/myfile",
         "group": "mygroup",
@@ -12,17 +10,14 @@
         "files.File": {
             "path=/home/myfile": null
         },
-        "files.Link": {
-            "path=/home/myfile": null
-        },
         "server.Which": {
             "command=curl": "yes"
         }
     },
     "commands": [
-        "curl -sSLf http://myfile -o _tempfile_ || ( rm -f _tempfile_ ; exit 1 )",
-        "chgrp mygroup _tempfile_ || ( rm -f _tempfile_ ; exit 1 )",
-        "chmod 777 _tempfile_ || ( rm -f _tempfile_ ; exit 1 )",
-        "mv -f _tempfile_ /home/myfile"
+        "curl -sSLf http://myfile -o _tempfile_",
+        "mv _tempfile_ /home/myfile",
+        "chgrp mygroup /home/myfile",
+        "chmod 777 /home/myfile"
     ]
 }

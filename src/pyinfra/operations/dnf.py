@@ -9,7 +9,12 @@ from pyinfra.api import OperationValueError, QuoteString, StringCommand, operati
 from pyinfra.facts.dnf import DnfDisabledModules, DnfEnabledModules
 from pyinfra.facts.rpm import RpmPackageProvides, RpmPackages
 
-from .util.packaging import ensure_packages, ensure_rpm, ensure_yum_repo
+from .util.packaging import (
+    DNF_PACKAGE_PROFILE,
+    ensure_packages,
+    ensure_rpm,
+    ensure_yum_repo,
+)
 
 
 @operation(is_idempotent=False)
@@ -200,18 +205,22 @@ def packages(
     if extra_uninstall_args:
         uninstall_command.append(extra_uninstall_args)
 
+    # dnf package names are case-sensitive; use DNF_PACKAGE_PROFILE to ensure
+    # fact keys, desired packages, and lookups all use the same identity rules.
+    current_packages = DNF_PACKAGE_PROFILE.normalize_fact_keys(host.get_fact(RpmPackages))
     yield from ensure_packages(
         host,
         packages,
-        host.get_fact(RpmPackages),
+        current_packages,
         present,
         install_command=" ".join(install_command),
         uninstall_command=" ".join(uninstall_command),
         upgrade_command="dnf update -y",
-        version_join="=",
+        version_join=None,
         latest=latest,
         expand_package_fact=lambda package: host.get_fact(RpmPackageProvides, package=package),
         expand_match_any=True,
+        profile=DNF_PACKAGE_PROFILE,
     )
 
 

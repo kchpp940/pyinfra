@@ -11,7 +11,10 @@ from pyinfra.facts.files import File
 from pyinfra.facts.pip import PipPackages
 
 from . import files
-from .util.packaging import PkgInfo, ensure_packages
+from .util.packaging import (
+    PYTHON_PACKAGE_PROFILE,
+    ensure_packages,
+)
 
 
 @operation()
@@ -191,18 +194,22 @@ def packages(
     if packages:
         if isinstance(packages, str):
             packages = [packages]
-        # PEP-0426 states that Python packages should be compared using lowercase, so lowercase the
-        # current packages. PkgInfo.from_pep508 takes care of the package name
-        current_packages = host.get_fact(PipPackages, pip=pip)
-        current_packages = {pkg.lower(): versions for pkg, versions in current_packages.items()}
+        # Use Python package profile for PEP-503 name canonicalization and
+        # PEP-508 requirement parsing. Fact keys are normalized via the profile
+        # so that lookup, declaration, and command generation all use the
+        # same identity rules.
+        current_packages = PYTHON_PACKAGE_PROFILE.normalize_fact_keys(
+            host.get_fact(PipPackages, pip=pip)
+        )
 
         yield from ensure_packages(
             host,
-            list(filter(None, (PkgInfo.from_pep508(package) for package in packages))),
+            packages,
             current_packages,
             present,
             install_command=install_command,
             uninstall_command=uninstall_command,
             upgrade_command=upgrade_command,
             latest=latest,
+            profile=PYTHON_PACKAGE_PROFILE,
         )
